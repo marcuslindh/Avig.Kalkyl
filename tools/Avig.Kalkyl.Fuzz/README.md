@@ -54,7 +54,7 @@ guidance instead.
 
 ## Findings
 
-The first round found thirteen bugs. Later rounds found four more: deep formulas, two sheets on one part, and an entry without a name, after the security test plan (`docs/testplan.md`) had shown where to look, and a workbook without root relationships that lost its shared strings in `RemoveActiveContent`. All are fixed and have regression tests in
+The first round found thirteen bugs. Later rounds found four more: deep formulas, two sheets on one part, and an entry without a name, after the security test plan (`docs/testplan.md`) had shown where to look, and a workbook without root relationships that lost its shared strings in `RemoveActiveContent`. The nightly runs, and the smoke run after their fixes, then found four more (the last four rows). All are fixed and have regression tests in
 `tests/Avig.Kalkyl.Tests/FuzzFindingsTests.cs`:
 
 | Target | Bug | Effect |
@@ -76,6 +76,10 @@ The first round found thirteen bugs. Later rounds found four more: deep formulas
 | `roundtrip` | A lone `\r` in text was written as it was. Every XML reader turns it into `\n`. | The text changed silently. It is now written as `_x000D_`, as Excel does. |
 | `roundtrip` | `_xc1e5` before a character that gets encoded (a lone surrogate) became `_xc1e5_xD800_`, where the surrogate's escape closes the escape-lookalike before it. | The text came back as `\uC1E5xD800_`. |
 | `roundtrip` and `excel-date` | `TryFromSerial` had a fixed end that was too narrow for the 1900 system and too wide for the 1904 system. | The last millisecond of 9999 came back as a number. In the 1904 system the reader threw instead of returning false. |
+| `formula-shift` (night runs 2026-11-26 to 12-02) | The lexer read the second sheet of a 3D range with fewer characters than the first, so in `A1:X1$!A1` the sheet was `X1$` and `A1` a cell. And `A1:A1A` was a broken area, so `A1` became a name. | A moved formula was written as `A1:'X1$'!AP25`, which reads as a different formula, and moving it back gave `#REF!`. |
+| `zip-raw` (2026-12-02) | A central directory entry named `xl/worksheets\sheet1.xml`. The reader finds it under its slash name, but the saver marked it written under the backslash name. | It was also copied as an unknown part, so the saved file had the sheet twice and was **damaged**. Parts are now written with slashes. |
+| `xlsx-part` (corpus-check, out of memory under a 1 GiB heap) | Each array kept to `MaxArrayCells`, but `A*B` holds A, B and the result at once: three arrays of 10 million values are 1.2 GB, and a chain of them more. | **The process ran out of memory** on a formula from a file. The arrays of one formula together may now hold twice `MaxArrayCells`; past that the formula is `#NUM!`. |
+| `formula` (smoke, 2026-12-02) | A reference that runs to the sheet's edge holds only the cells that are there, so `XFD1` on an empty sheet is an array of one row and no columns. `VLOOKUP` read its first column anyway. | `IndexOutOfRangeException`. It is now `#N/A`. |
 
 Two findings were bugs in the harness, not in the package. `excel-date` complained about the
 order around day 60. That is the made-up date 1900-02-29, which reads as the 28th on purpose.

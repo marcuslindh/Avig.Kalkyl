@@ -165,7 +165,7 @@ internal sealed record RangeReference(Worksheet Sheet, int FirstRow, int FirstCo
 
 /// <summary>An array in a formula would hold more values than KalkylLimits.MaxArrayCells allows. The evaluator turns it into #NUM!.</summary>
 internal sealed class ArrayTooLargeException(long size, long limit)
-    : Exception($"An array of {size:N0} values is larger than the {limit:N0} KalkylLimits.MaxArrayCells allows.");
+    : Exception($"Arrays of {size:N0} values are larger than the {limit:N0} KalkylLimits.MaxArrayCells allows.");
 
 /// <summary>A rectangular array of values, from an array constant, a range or a function.</summary>
 internal sealed class ValueArray
@@ -177,6 +177,14 @@ internal sealed class ValueArray
     /// </summary>
     [ThreadStatic]
     private static long currentLimit;
+
+    /// <summary>The values the arrays of the formula being evaluated hold together (see <see cref="BeginFormula"/>).</summary>
+    [ThreadStatic]
+    private static long formulaCells;
+
+    /// <summary>How deep <see cref="BeginFormula"/> scopes are nested: a formula cell calculated on demand runs inside another.</summary>
+    [ThreadStatic]
+    private static int formulaDepth;
 
     private readonly Value[] items;
 
@@ -196,9 +204,58 @@ internal sealed class ValueArray
             throw new ArrayTooLargeException(size, limit);
         }
 
+        // Each array keeps to the limit, but a formula holds several at once: A*B holds both and
+        // the result. Three arrays of 10 million values are 1.2 GB, so a formula from a file
+        // could take the memory with no array over the limit. One formula's arrays together
+        // may hold twice the limit.
+        long budget = long.MaxValue;
+
+        if (limit <= long.MaxValue / FormulaBudgetFactor)
+        {
+            budget = limit * FormulaBudgetFactor;
+        }
+
+        if (formulaDepth > 0)
+        {
+            if (size > budget - formulaCells)
+            {
+                throw new ArrayTooLargeException(formulaCells + size, budget);
+            }
+
+            formulaCells += size;
+        }
+
         Rows = rows;
         Columns = columns;
         items = new Value[size];
+    }
+
+    /// <summary>How many times <see cref="KalkylLimits.MaxArrayCells"/> the arrays of one formula may hold together.</summary>
+    public const long FormulaBudgetFactor = 2;
+
+    /// <summary>
+    /// Counts the arrays made until the returned scope is disposed against one formula's budget.
+    /// A scope inside another (a formula cell calculated on demand) shares the outer one's count,
+    /// since the outer formula's arrays are still held.
+    /// </summary>
+    public static IDisposable BeginFormula()
+    {
+        if (formulaDepth == 0)
+        {
+            formulaCells = 0;
+        }
+
+        formulaDepth++;
+
+        return new FormulaScope();
+    }
+
+    private sealed class FormulaScope : IDisposable
+    {
+        public void Dispose()
+        {
+            formulaDepth--;
+        }
     }
 
     /// <summary>Sets the array limit until the returned scope is disposed; the previous one comes back then.</summary>

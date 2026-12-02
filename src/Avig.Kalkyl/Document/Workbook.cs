@@ -376,6 +376,7 @@ public sealed class Workbook
         Formulas.EvaluationContext evaluationContext = new(context, 0, 0);
 
         using (Formulas.ValueArray.LimitTo(Limits.MaxArrayCells))
+        using (Formulas.ValueArray.BeginFormula())
         {
             Formulas.Value result = evaluator.Dereference(evaluator.Evaluate(node, evaluationContext), evaluationContext);
 

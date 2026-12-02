@@ -362,8 +362,12 @@ public class FuzzFindingsTests
     {
         // Found by the night run (formula, timeouts): each comparison makes a new array of 9 million
         // values, under KalkylLimits.MaxArrayCells, so a chain of them takes seconds. Time is the
-        // caller's to limit, and the token has to stop it within one row of the array.
+        // caller's to limit, and the token has to stop it within one row of the array. The arrays
+        // of one formula together now have a budget too, which stops this chain at its third
+        // array, so the limit is lifted here to keep the token tested.
         Workbook book = Workbook.Create();
+        book.Limits = KalkylLimits.Default with { MaxArrayCells = long.MaxValue };
+
         Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? sheet));
 
         for (int row = 0; row < 8; row++)
@@ -452,6 +456,13 @@ public class FuzzFindingsTests
     [InlineData("A2:A47485!A1", 38, 49, "'A2:A47485'!AX39")]
     [InlineData("T&A:A2147:A3!AA1", 9, -10, "T&A:'A2147:A3'!Q10")]
     [InlineData("SUM('Jan 2026:Mar 2026'!B2:B5)", 1, 0, "SUM('Jan 2026:Mar 2026'!B3:B6)")]
+    // Found by the night run 2026-11-26 to 12-02 (formula-shift): the second sheet of the range
+    // was read with fewer characters than the first, so X1$ was a sheet of its own and A1 a cell.
+    [InlineData("A1:X1$!A1", 24, 41, "'A1:X1$'!AP25")]
+    [InlineData("a1:X1$!A1", 0, 0, "'a1:X1$'!A1")]
+    [InlineData("tfA1:XFD10$45:a!A3", 1, 1, "TFB2:'XFD10$45:a'!B4")]
+    // A1:A1A was a broken area, so A1 became a name, and a cell once the sheet range was quoted.
+    [InlineData("A1:A1A:A!AA1:A3", 12, 58, "BG13:'A1A:A'!CG13:BG15")]
     public void A_3d_reference_is_one_reference_and_moves_there_and_back(string formula, int rows, int columns, string expected)
     {
         // Found by the night run (formula-shift): the first sheet of the range was read as a name
@@ -475,5 +486,86 @@ public class FuzzFindingsTests
 
         Assert.True(book.Evaluate(formula).IsSuccess(out CellValue value));
         Assert.False(value.TryGetError(out _));
+    }
+
+    [Theory]
+    [InlineData("VLOOKUP({1,\"a\";TRUE,#N/A},XFD1,,XFD1)")]
+    [InlineData("VLOOKUP(1,XFD1,1)")]
+    [InlineData("HLOOKUP(1,A1048576,1)")]
+    public void A_lookup_in_a_table_at_the_sheets_edge_with_no_cells_is_NA(string formula)
+    {
+        // Found by the smoke run 2026-12-02 (formula): XFD1 on an empty sheet is an array of one
+        // row and no columns, and VLOOKUP read its first column anyway.
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Data").IsSuccess(out _));
+
+        Assert.True(book.Evaluate(formula).IsSuccess(out CellValue value));
+        Assert.True(value.TryGetError(out string? code));
+        Assert.Equal("#N/A", code);
+    }
+
+    [Fact]
+    public async Task A_sheet_part_named_with_a_backslash_is_saved_once_with_a_slash()
+    {
+        // Found by the night run 2026-12-02 (zip-raw): the reader finds xl\worksheets\sheet1.xml
+        // under its slash name, but the saver marked it written under the backslash name and then
+        // copied it as an unknown part as well, so the saved file had the sheet twice.
+        await using MemoryStream file = TestFiles.Package(
+            ("[Content_Types].xml", ContentTypes),
+            ("_rels/.rels", $"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>"""),
+            ("xl/workbook.xml", Workbook1),
+            ("xl/_rels/workbook.xml.rels", WorkbookRelationships),
+            ("xl/styles.xml", Styles),
+            ("xl\\worksheets\\sheet1.xml", $"""<worksheet xmlns="{Main}"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"""));
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0]["B1"] = "changed";
+
+        await using MemoryStream saved = new();
+        await book.SaveAsync(saved);
+        saved.Position = 0;
+
+        using (System.IO.Compression.ZipArchive archive = new(saved, System.IO.Compression.ZipArchiveMode.Read, true))
+        {
+            Assert.Single(archive.Entries, entry => entry.FullName.Replace('\\', '/') == "xl/worksheets/sheet1.xml");
+            Assert.DoesNotContain(archive.Entries, entry => entry.FullName.Contains('\\', StringComparison.Ordinal));
+        }
+
+        saved.Position = 0;
+        Workbook again = await OpenAsync(saved);
+        Assert.Equal((CellValue)1, again.Sheets[0]["A1"].Value);
+        Assert.Equal((CellValue)"changed", again.Sheets[0]["B1"].Value);
+    }
+
+    [Fact]
+    public async Task The_arrays_of_one_formula_together_have_a_budget_of_twice_the_array_limit()
+    {
+        // Found by the night run (xlsx-part, out of memory under a 1 GiB heap): each array kept to
+        // KalkylLimits.MaxArrayCells, but A*B holds A, B and the result at once, three arrays of
+        // 10 million values or 1.2 GB, and a chain of them more.
+        Workbook book = Workbook.Create();
+        book.Limits = KalkylLimits.Default with { MaxArrayCells = 1000 };
+
+        Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? sheet));
+
+        for (int row = 0; row < 1000; row++)
+        {
+            sheet[row, 0] = 1;
+            sheet[row, 1] = 2;
+        }
+
+        Assert.True(book.Evaluate("SUM(A1:A600*B1:B600)").IsSuccess(out CellValue under));
+        Assert.Equal((CellValue)1200, under);
+
+        Assert.True(book.Evaluate("SUM(A1:A1000*B1:B1000)").IsSuccess(out CellValue over));
+        Assert.True(over.TryGetError(out string? code));
+        Assert.Equal("#NUM!", code);
+
+        // A recalculation counts each formula cell on its own.
+        sheet["C1"] = Cell.FromFormula("SUM(A1:A600*B1:B600)");
+        sheet["C2"] = Cell.FromFormula("SUM(A1:A600*B1:B600)");
+        await book.RecalculateAsync(RecalculationScope.All);
+
+        Assert.Equal((CellValue)1200, sheet["C1"].Value);
+        Assert.Equal((CellValue)1200, sheet["C2"].Value);
     }
 }

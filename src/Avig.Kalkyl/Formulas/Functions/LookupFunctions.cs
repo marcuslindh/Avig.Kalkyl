@@ -172,6 +172,13 @@ internal static class LookupFunctions
             return Value.NA;
         }
 
+        // A reference that runs to the sheet's edge holds only the cells that are there, so XFD1
+        // on an empty sheet is a table of one row and no columns: nothing in it can be found.
+        if (table.Rows == 0 || table.Columns == 0)
+        {
+            return Value.NA;
+        }
+
         Value[] keys = Column(table, 0);
 
         if (vertical == false)

@@ -606,7 +606,9 @@ internal static class FormulaLexer
 
         int index = colon + 1;
 
-        while (index < formula.Length && (char.IsLetterOrDigit(formula[index]) == true || formula[index] is '_' or '.'))
+        // The same characters as the first sheet name in ReadWord: with fewer, A1:X1$!A1 would
+        // be the cell A1 and the sheet X1$, and written back as A1:'X1$'!A1, which is an area.
+        while (index < formula.Length && (char.IsLetterOrDigit(formula[index]) == true || formula[index] is '_' or '.' or '\\' or '$' or '?'))
         {
             index++;
         }
@@ -640,7 +642,13 @@ internal static class FormulaLexer
                 reference = new ReferenceToken(sheet, ReferenceKind.Area, firstRow, firstColumn, firstRowAbsolute, firstColumnAbsolute, lastRow, lastColumn, lastRowAbsolute, lastColumnAbsolute);
                 after = afterLast;
 
-                return IsBoundary(formula, after);
+                if (IsBoundary(formula, after) == true)
+                {
+                    return true;
+                }
+
+                // A1:A1A:A!B2 is the cell A1 and the 3D reference 'A1A:A'!B2, not a broken area:
+                // the cell stays a cell, as it does once the sheet range is quoted.
             }
 
             if (firstRow >= 0)

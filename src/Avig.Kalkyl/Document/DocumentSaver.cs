@@ -129,7 +129,10 @@ internal static class DocumentSaver
         {
             if (sheet.Source is SheetSource source && XmlParts.TryFindEntry(original, source.Path, out ZipArchiveEntry? sheetEntry) == true)
             {
-                written.Add(sheetEntry.FullName);
+                // A name with a backslash (xl\worksheets\sheet1.xml) is written with a slash, as OPC
+                // requires, and marked written by that name, so that it is not copied a second time.
+                string sheetPartName = sheetEntry.FullName.Replace('\\', '/');
+                written.Add(sheetPartName);
                 string? drawingId = null;
                 List<string> linkIds = [];
                 string? slicersId = null;
@@ -160,7 +163,7 @@ internal static class DocumentSaver
                     firstPriority = await MaxPriorityAsync(sheetEntry, cancellationToken) + 1;
                 }
 
-                await WritePartAsync(archive, sheetEntry.FullName, xml => WritePatchedSheetAsync(xml, sheetEntry, sheet, styles, book.Uses1904Dates, new SheetTargets(drawingId, linkIds, slicersId), firstPriority, removal, cancellationToken), cancellationToken);
+                await WritePartAsync(archive, sheetPartName, xml => WritePatchedSheetAsync(xml, sheetEntry, sheet, styles, book.Uses1904Dates, new SheetTargets(drawingId, linkIds, slicersId), firstPriority, removal, cancellationToken), cancellationToken);
 
                 continue;
             }
@@ -203,9 +206,9 @@ internal static class DocumentSaver
         {
             written.Add(stylesPath!);
             XmlParts.TryFindEntry(original, stylesPath!, out ZipArchiveEntry? stylesEntry);
-            await WritePartAsync(archive, stylesEntry!.FullName, async xml =>
+            await WritePartAsync(archive, stylesPath!, async xml =>
             {
-                await using Stream stream = await XmlParts.OpenEntryAsync(stylesEntry, cancellationToken);
+                await using Stream stream = await XmlParts.OpenEntryAsync(stylesEntry!, cancellationToken);
                 using XmlReader reader = XmlParts.CreateReader(stream);
                 await styles.WriteMergedAsync(reader, xml);
             }, cancellationToken);
@@ -253,7 +256,7 @@ internal static class DocumentSaver
             if (Avig.OpenXml.OpcPath.TryGetSourcePart(name, out string? sourcePart) == true && removal.RemovedIds(sourcePart).Count > 0)
             {
                 IReadOnlySet<string> removedIds = removal.RemovedIds(sourcePart);
-                await WritePartAsync(archive, entry.FullName, async xml =>
+                await WritePartAsync(archive, name, async xml =>
                 {
                     await xml.WriteStartDocumentAsync(true);
                     await xml.WriteStartElementAsync(null, "Relationships", Ooxml.PackageRelationshipsNamespace);
@@ -265,7 +268,7 @@ internal static class DocumentSaver
                 continue;
             }
 
-            ZipArchiveEntry copy = archive.CreateEntry(entry.FullName, CompressionLevel.Optimal);
+            ZipArchiveEntry copy = archive.CreateEntry(name, CompressionLevel.Optimal);
             await using Stream target = await copy.OpenAsync(cancellationToken);
 
             if (removal.Rewrites(name) == true)

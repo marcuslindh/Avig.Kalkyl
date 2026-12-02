@@ -314,7 +314,11 @@ internal sealed class Recalculator
         if (cell.Tree is not null)
         {
             EvaluationContext context = new(cell.Sheet, cell.Row, cell.Column);
-            result = evaluator.Dereference(evaluator.Evaluate(cell.Tree, context), context);
+
+            using (ValueArray.BeginFormula())
+            {
+                result = evaluator.Dereference(evaluator.Evaluate(cell.Tree, context), context);
+            }
         }
 
         if (result.IsBlank == true)

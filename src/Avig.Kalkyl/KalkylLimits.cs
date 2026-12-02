@@ -52,6 +52,8 @@ public sealed record KalkylLimits
     /// <summary>
     /// How many values one array in a formula may hold, for example the result of
     /// A1:A100000*TRANSPOSE(A1:A100000). 10 million by default. A larger one gives #NUM!.
+    /// The arrays one formula makes may together hold twice this, since A*B holds both and the
+    /// result at once; past that the formula gives #NUM! too.
     /// </summary>
     public long MaxArrayCells { get; init; } = 10_000_000;
 

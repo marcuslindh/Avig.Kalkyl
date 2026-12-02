@@ -438,7 +438,7 @@ return "ok";
 | `MaxUncompressedBytes` | 1 GiB | The parts unpacking to more than this together. This is checked from the zip directory before anything is read, and each part is also held to the size its header gives, so a header cannot lie. A stream that is not seekable is not copied past this either. |
 | `MaxCells` | 20 million | The document model holding more cells. `XlsxReader` keeps one row at a time and is not affected. |
 | `MaxSharedStrings` | 10 million | More shared strings. They are read into memory when the file is opened, by `XlsxReader` too. |
-| `MaxArrayCells` | 10 million | One array in a formula holding more values, for example `A1:A100000*TRANSPOSE(A1:A100000)`. A larger one gives `#NUM!`. Sums, counts and the *IF functions over whole columns read only the cells that are there, so `SUM(A:XFD)` is quick however far away the last cell is. |
+| `MaxArrayCells` | 10 million | One array in a formula holding more values, for example `A1:A100000*TRANSPOSE(A1:A100000)`. A larger one gives `#NUM!`, and so do the arrays of one formula holding more than twice this together. Sums, counts and the *IF functions over whole columns read only the cells that are there, so `SUM(A:XFD)` is quick however far away the last cell is. |
 | `StrictZip` | on | A zip file that says two things: a local header that differs from the zip directory, entries that overlap, or bytes before, between or after the entries. Such a file can show a virus scanner one workbook and Excel another, and no spreadsheet program writes one. It is damaged. Also on in `Unlimited`. |
 
 `KalkylLimits.Unlimited` turns them off for files you made yourself. More on what is always
