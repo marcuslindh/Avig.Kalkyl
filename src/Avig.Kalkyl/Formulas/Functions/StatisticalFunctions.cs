@@ -14,6 +14,7 @@ internal static class StatisticalFunctions
         StatisticalFunctionsOrder.Register(table);
         StatisticalFunctionsSpread.Register(table);
         StatisticalFunctionsDistributions.Register(table);
+        StatisticalFunctionsInference.Register(table);
     }
 
     /// <summary>

@@ -60,6 +60,10 @@ internal static class FunctionLibrary
         EngineeringFunctions.Register(table);
         DatabaseFunctions.Register(table);
         PivotFunctions.Register(table);
+        LambdaFunctions.Register(table);
+        ArrayFunctions.Register(table);
+        RegexFunctions.Register(table);
+        GroupFunctions.Register(table);
 
         return table.Functions;
     }

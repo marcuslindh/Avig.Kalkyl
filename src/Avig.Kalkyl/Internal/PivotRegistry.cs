@@ -545,6 +545,9 @@ internal sealed class LoadedPivots
     /// <summary>The Excel tables by name: their sheet and range.</summary>
     public Dictionary<string, (string Sheet, CellRange Range)> Tables { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The Excel tables by name, with their header and totals rows and columns, for structured references.</summary>
+    public Dictionary<string, Formulas.TableDefinition> TableDefinitions { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The x14 pivotCacheId of each cache, which a new cache must not reuse.</summary>
     public HashSet<long> PivotCacheIds { get; } = [];
 

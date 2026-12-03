@@ -1,5 +1,5 @@
 {
-  "comment": "culture is the one the workbook was made in (dates in criteria and text are read in it); en-US when not given. Workbooks from Excel tutorials and sample pages. They are downloaded by download.ps1 into files/ and are not committed: the Microsoft samples may only be used for internal reference (obviEnce notice), and the other pages state no licence.",
+  "comment": "culture is the one the workbook was made in (dates in criteria and text are read in it); en-US when not given. values names the program that calculated the saved values of a workbook Excel does not open; its recalculation is not compared. Workbooks from Excel tutorials and sample pages. They are downloaded by download.ps1 into files/ and are not committed: the Microsoft samples may only be used for internal reference (obviEnce notice), and the other pages state no licence.",
   "files": [
     { "name": "financial-sample.xlsx", "source": "Microsoft Power BI tutorial: Financial Sample (obviEnce)", "url": "https://go.microsoft.com/fwlink/?LinkID=521962" },
     { "name": "customer-profitability.xlsx", "source": "Microsoft Power BI samples (obviEnce)", "url": "https://raw.githubusercontent.com/microsoft/powerbi-desktop-samples/main/powerbi-service-samples/Customer%20Profitability%20Sample-no-PV.xlsx" },
@@ -38,6 +38,20 @@
     { "name": "class-regression.xlsx", "source": "github.com/Aradata/-AdvanceExcel (class example)", "url": "https://raw.githubusercontent.com/Aradata/-AdvanceExcel/main/Regression.xlsx" },
     { "name": "class-statistics-correlation.xlsx", "source": "github.com/Aradata/-AdvanceExcel (class example)", "url": "https://raw.githubusercontent.com/Aradata/-AdvanceExcel/main/Statistics%20corr.xlsx" },
     { "name": "class-statistics.xlsx", "source": "github.com/Aradata/-AdvanceExcel (class example)", "url": "https://raw.githubusercontent.com/Aradata/-AdvanceExcel/main/Statistics.xlsx" },
-    { "name": "practice-all-functions.xlsx", "culture": "en-IN", "source": "github.com/amaanmithawala/Excel-Functions-Formulas-Practice", "url": "https://raw.githubusercontent.com/amaanmithawala/Excel-Functions-Formulas-Practice/main/excel%20file%20all%20functions.xlsx" }
+    { "name": "practice-all-functions.xlsx", "culture": "en-IN", "source": "github.com/amaanmithawala/Excel-Functions-Formulas-Practice", "url": "https://raw.githubusercontent.com/amaanmithawala/Excel-Functions-Formulas-Practice/main/excel%20file%20all%20functions.xlsx" },
+    { "name": "libreoffice-4.1-shared-formulas.xlsx", "values": "LibreOffice 4.1, from another workbook that is not there", "source": "Apache POI test data, saved by LibreOffice 4.1.4 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/52575_main.xlsx" },
+    { "name": "libreoffice-25.2-countifs.xlsx", "source": "Apache POI test data, saved by LibreOffice 25.2.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/70005-countifs.xlsx" },
+    { "name": "libreoffice-7.3-formulas.xlsx", "values": "LibreOffice 7.3", "source": "Apache POI test data, saved by LibreOffice 7.3.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/bug67784.xlsx" },
+    { "name": "libreoffice-5.3-tile-range.xlsx", "source": "Apache POI test data, saved by LibreOffice 5.3.4 on Windows (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/tile-range-test.xlsx" },
+    { "name": "libreoffice-3.5.xlsx", "source": "Apache POI test data, saved by LibreOffice 3.5 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/55640.xlsx" },
+    { "name": "libreoffice-5.0.xlsx", "source": "Apache POI test data, saved by LibreOffice 5.0.3 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/59775.xlsx" },
+    { "name": "libreoffice-5.1.xlsx", "source": "Apache POI test data, saved by LibreOffice 5.1.4 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/60384.xlsx" },
+    { "name": "libreoffice-7.3.xlsx", "source": "Apache POI test data, saved by LibreOffice 7.3.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/62272.xlsx" },
+    { "name": "libreoffice-25.2.xlsx", "source": "Apache POI test data, saved by LibreOffice 25.2.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/bug70146.xlsx" },
+    { "name": "libreoffice-25.2-npe.xlsx", "source": "Apache POI test data, saved by LibreOffice 25.2.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/npe.xlsx" },
+    { "name": "libreoffice-25.8-picture-and-shape.xlsx", "source": "Apache POI test data, saved by LibreOffice 25.8.7 (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/picture-and-shape-same-size.xlsx" },
+    { "name": "google-sheets-pivot-table.xlsx", "source": "Apache POI test data, saved by Google Sheets (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/64450.xlsx" },
+    { "name": "google-sheets-drawings.xlsx", "source": "Apache POI test data, saved by Google Sheets (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/64750.xlsx" },
+    { "name": "google-sheets-formula.xlsx", "source": "Apache POI test data, saved by Google Sheets (Apache License 2.0)", "url": "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/66365.xlsx" }
   ]
 }

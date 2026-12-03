@@ -129,7 +129,7 @@ internal static class InformationFunctions
     /// <summary>N: numbers as they are, TRUE/FALSE as 1/0, errors pass through, anything else 0.</summary>
     private static Value ToN(FunctionCall call)
     {
-        Value value = call.Scalar(0);
+        Value value = call.First(0);
 
         return value.Kind switch
         {

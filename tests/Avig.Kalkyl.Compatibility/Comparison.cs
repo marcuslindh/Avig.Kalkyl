@@ -29,9 +29,6 @@ internal sealed class ComparisonResult
     /// </summary>
     public int EarlyDates { get; set; }
 
-    /// <summary>Formulas with structured references (Table1[Column]), which the engine does not support.</summary>
-    public int Unsupported { get; set; }
-
     public List<Difference> Differences { get; } = [];
 
     public List<string> Notes { get; } = [];
@@ -241,7 +238,7 @@ internal static class Comparison
     public static string Summary(string title, ComparisonResult result, int shown = 25)
     {
         StringBuilder builder = new();
-        builder.AppendLine(CultureInfo.InvariantCulture, $"{title}: {result.Differences.Count} differences in {result.Compared} cells compared ({result.Unclear} unclear, {result.EarlyDates} early 1900 dates, {result.Unsupported} structured references).");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"{title}: {result.Differences.Count} differences in {result.Compared} cells compared ({result.Unclear} unclear, {result.EarlyDates} early 1900 dates).");
 
         foreach (string note in result.Notes)
         {

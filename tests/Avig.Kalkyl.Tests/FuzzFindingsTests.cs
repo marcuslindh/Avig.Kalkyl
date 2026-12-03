@@ -504,6 +504,19 @@ public class FuzzFindingsTests
         Assert.Equal("#N/A", code);
     }
 
+    [Theory]
+    [InlineData("A1#", 11, -2, "#REF!")]
+    [InlineData("(1:1#)%", -12, 9, "(#REF!)%")]
+    [InlineData("SUM(C4#)", 1, 1, "SUM(D5#)")]
+    public void A_spill_reference_moved_off_the_sheet_is_REF_and_still_parses(string formula, int rows, int columns, string expected)
+    {
+        // Found by the smoke run 2026-12-02 (formula-shift): A1# moved off the sheet became #REF!#.
+        Assert.True(FormulaShifter.Shift(formula, rows, columns).IsSuccess(out string? moved));
+
+        Assert.Equal(expected, moved);
+        Assert.True(FormulaParser.Parse(moved).IsSuccess(out _));
+    }
+
     [Fact]
     public async Task A_sheet_part_named_with_a_backslash_is_saved_once_with_a_slash()
     {
@@ -567,5 +580,28 @@ public class FuzzFindingsTests
 
         Assert.Equal((CellValue)1200, sheet["C1"].Value);
         Assert.Equal((CellValue)1200, sheet["C2"].Value);
+    }
+
+    [Theory]
+    [InlineData("DAYS360(D8:A1,A1:D8)")]
+    [InlineData("BETADIST(B:D,B:D,Data!#REF!)")]
+    [InlineData("HYPGEOMDIST(1:1,A1:D8,A1:D8,A1:D8)")]
+    public void A_function_lifted_over_two_ranges_pairs_them_once_instead_of_lifting_without_end(string formula)
+    {
+        // Smoke fuzz 2026-12-03 (formula): an item of a lifted call that lifted a second argument
+        // got the first one back whole, lifted it again and overflowed the stack, which ends the
+        // process. The arrays are now paired item by item, as Excel pairs them.
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? sheet));
+
+        for (int row = 0; row < 8; row++)
+        {
+            for (int column = 0; column < 4; column++)
+            {
+                sheet[row, column] = row + column + 1;
+            }
+        }
+
+        Assert.True(book.Evaluate(formula, sheet).IsSuccess(out _));
     }
 }

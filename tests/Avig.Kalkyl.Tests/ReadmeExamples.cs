@@ -591,6 +591,127 @@ public sealed class ReadmeExamples : IDisposable
     }
 
     [Fact]
+    public async Task Dynamic_arrays()
+    {
+        #region example: dynamic-arrays
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sheet) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        string[] regions = ["East", "West", "East", "North"];
+
+        for (int row = 0; row < regions.Length; row++)
+        {
+            sheet[row, 0] = regions[row];
+            sheet[row, 1] = (row + 1) * 10;
+        }
+
+        sheet["D1"] = Cell.FromFormula("SORT(UNIQUE(A1:A4))");              // spills into D1:D3
+        sheet["E1"] = Cell.FromFormula("SUMIFS(B1:B4,A1:A4,D1#)");   // one sum for each region in D1#: E1:E3
+        sheet["G1"] = Cell.FromFormula("GROUPBY(A1:A4,B1:B4,SUM)");         // a grouped table with a total row
+        sheet["J1"] = Cell.FromFormula("LET(rate,1.25,total,SUM(B1:B4),total*rate)");
+        sheet["J2"] = Cell.FromFormula("MAP(B1:B2,LAMBDA(v,v*2))");         // J2:J3
+        sheet["L1"] = Cell.FromFormula("SEQUENCE(3)");
+        sheet["L2"] = "in the way";                                         // L1 is #SPILL! while this is here
+
+        await book.RecalculateAsync();
+        Console.WriteLine($"{sheet["D2"].Value} {sheet["E2"].Value} {sheet["H4"].Value} {sheet["L1"].Value}");   // North 40 100 #SPILL!
+        await book.SaveAsync("sales.xlsx");   // saved as Excel 365 saves dynamic arrays
+        #endregion
+
+        Assert.Equal((CellValue)"North", sheet["D2"].Value);
+        Assert.Equal((CellValue)40, sheet["E2"].Value);
+        Assert.Equal((CellValue)"Total", sheet["G4"].Value);
+        Assert.Equal((CellValue)100, sheet["H4"].Value);
+        Assert.Equal((CellValue)125, sheet["J1"].Value);
+        Assert.Equal((CellValue)40, sheet["J3"].Value);
+        Assert.Equal(CellValue.Error("#SPILL!"), sheet["L1"].Value);
+    }
+
+    [Fact]
+    public async Task Formulas_built_in_csharp()
+    {
+        #region example: fx
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Sales 2026").IsFailure(out string? error, out _, out Worksheet? sales) == true
+            || book.AddSheet("Summary").IsFailure(out error, out _, out Worksheet? summary) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        string[] regions = ["East", "West", "East", "North"];
+
+        for (int row = 0; row < regions.Length; row++)
+        {
+            sales[row, 0] = regions[row];
+            sales[row, 1] = (row + 1) * 10;
+        }
+
+        FxReference region = Fx.Ref(sales, "A1:A4");                        // 'Sales 2026'!A1:A4, quoted for you
+        FxReference amount = Fx.Ref(sales, "B1:B4");
+
+        summary["A1"] = Fx.Sort(Fx.Unique(region));                          // SORT(UNIQUE('Sales 2026'!A1:A4))
+        summary["B1"] = Fx.SumIfs(amount, region, Fx.Ref("A1").Spill());     // SUMIFS(…,A1#): one sum per region
+        summary["C1"] = Fx.If(Fx.Ref("B1") > 30, "high", "low");
+        summary["D1"] = Fx.Round(Fx.Sum(amount) * 1.25, 0);
+        summary["E1"] = Fx.Let(Fx.Sum(amount), total => total / Fx.Count(amount));
+        summary["F1"] = Fx.Map(amount, value => value * 2);                  // MAP(…,LAMBDA(x_1,x_1*2))
+        // Fx.Round("x", 0), Fx.If(1, "a", "b") and Fx.Vlookup(…) do not compile
+
+        await book.RecalculateAsync();
+        Console.WriteLine($"{summary["A2"].Value} {summary["B2"].Value} {summary["D1"].Value}");   // North 40 125
+        Console.WriteLine(summary["B1"].Formula);                            // SUMIFS('Sales 2026'!B1:B4,'Sales 2026'!A1:A4,A1#)
+        #endregion
+
+        Assert.Equal((CellValue)"North", summary["A2"].Value);
+        Assert.Equal((CellValue)40, summary["B2"].Value);
+        Assert.Equal((CellValue)"high", summary["C1"].Value);
+        Assert.Equal((CellValue)125, summary["D1"].Value);
+        Assert.Equal((CellValue)25, summary["E1"].Value);
+        Assert.Equal((CellValue)80, summary["F4"].Value);
+        Assert.Equal("SUMIFS('Sales 2026'!B1:B4,'Sales 2026'!A1:A4,A1#)", summary["B1"].Formula);
+    }
+
+    [Fact]
+    public async Task Renaming_and_removing_sheets()
+    {
+        await CreateBudgetAsync("budget.xlsx");
+
+        #region example: sheets-rename
+        Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+        if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Budget").IsSuccess(out Worksheet? sheet) == false)
+        {
+            return;
+        }
+
+        if (book.AddSheet("Notes").IsSuccess(out Worksheet? notes) == true)
+        {
+            notes["A1"] = Cell.FromFormula("Budget!B2*2");
+        }
+
+        Result renamed = sheet.Rename("Budget 2027");        // Conflict when another sheet has the name
+        Console.WriteLine(notes?["A1"].Formula);              // 'Budget 2027'!B2*2, as Excel renames it
+
+        Result removed = book.RemoveSheet("Notes");           // Invalid for the last sheet, or one with a pivot table
+        await book.SaveAsync("budget.xlsx");                  // formulas on a removed sheet become #REF!
+        #endregion
+
+        Assert.True(renamed.IsSuccess(out _, out _));
+        Assert.True(removed.IsSuccess(out _, out _));
+        Assert.Equal("'Budget 2027'!B2*2", notes!["A1"].Formula);
+        Assert.Equal(["Budget 2027"], book.Sheets.Select(each => each.Name));
+    }
+
+    [Fact]
     public async Task Charts()
     {
         await CreateBudgetAsync("budget.xlsx");
@@ -968,7 +1089,7 @@ public sealed class ReadmeExamples : IDisposable
                 Console.WriteLine($"{link.Kind}: {link.Target}");   // externalLinkPath: file:///\fileserver\share\other.xlsx, ddeLink: cmd|/c calc
             }
 
-            Result removed = book.RemoveActiveContent();   // Invalid for a pivot table or data model fed by a connection
+            Result removed = book.RemoveActiveContent();   // Invalid for a slicer on a pivot table fed by a connection
 
             if (removed.IsFailure(out string? error, out _) == true)
             {

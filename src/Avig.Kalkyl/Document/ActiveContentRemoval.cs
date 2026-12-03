@@ -33,7 +33,7 @@ internal sealed class ActiveContentRemoval
     private static readonly HashSet<string> RemovedKinds = new(StringComparer.Ordinal)
     {
         "vbaProject", "xlMacrosheet", "xlIntlMacrosheet", "dialogsheet", "control", "activeXControlBinary",
-        "oleObject", "package", "externalLink", "connections", "queryTable",
+        "oleObject", "package", "externalLink", "connections", "queryTable", "powerPivotData", "volatileDependencies",
     };
 
     /// <summary>Elements that cannot be without the relationship they refer to, and so go with it.</summary>
@@ -48,12 +48,42 @@ internal sealed class ActiveContentRemoval
     private readonly Dictionary<string, HashSet<string>> removedShapes;
     private readonly HashSet<string> keptParts;
 
-    private ActiveContentRemoval(Dictionary<string, HashSet<string>> removedRelationships, Dictionary<string, HashSet<string>> removedShapes, HashSet<string> keptParts, bool isActive)
+    /// <summary>The charts drawn from another workbook, whose series get their cached values as fixed values.</summary>
+    private IReadOnlySet<string> externalCharts = NoIds;
+
+    private ActiveContentRemoval(Dictionary<string, HashSet<string>> removedRelationships, Dictionary<string, HashSet<string>> removedShapes, HashSet<string> keptParts, bool isActive, bool removesParts = false)
     {
         this.removedRelationships = removedRelationships;
         this.removedShapes = removedShapes;
         this.keptParts = keptParts;
         IsActive = isActive;
+        RemovesParts = isActive || removesParts;
+    }
+
+    /// <summary>True when parts are left out: active content is removed, or sheets were removed.</summary>
+    public bool RemovesParts { get; }
+
+    /// <summary>
+    /// The same, with more of the workbook's relationships left out: those of removed sheets.
+    /// What only they led to (the sheet, its drawings, comments, tables) goes with them.
+    /// </summary>
+    public ActiveContentRemoval WithoutWorkbookRelationships(PackageScan scan, string workbookPath, IReadOnlySet<string> ids)
+    {
+        if (ids.Count == 0)
+        {
+            return this;
+        }
+
+        Dictionary<string, HashSet<string>> removed = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach ((string source, HashSet<string> sourceIds) in removedRelationships)
+        {
+            removed[source] = new HashSet<string>(sourceIds, StringComparer.Ordinal);
+        }
+
+        IdsOf(removed, workbookPath).UnionWith(ids);
+
+        return new ActiveContentRemoval(removed, removedShapes, Reachable(scan, removed, workbookPath), IsActive, true) { externalCharts = externalCharts };
     }
 
     /// <summary>For a save without <see cref="Workbook.RemoveActiveContent"/>: nothing is left out.</summary>
@@ -87,13 +117,13 @@ internal sealed class ActiveContentRemoval
     /// <summary>True for a part of the original package that is written again.</summary>
     public bool Keeps(string partName)
     {
-        return IsActive == false || keptParts.Contains(partName);
+        return RemovesParts == false || keptParts.Contains(partName);
     }
 
     /// <summary>True for a kept part that referred to something left out, and so has to be cleaned when it is copied.</summary>
     public bool Rewrites(string partName)
     {
-        return RemovedIds(partName).Count > 0 || RemovedShapesOf(partName).Count > 0;
+        return RemovedIds(partName).Count > 0 || RemovedShapesOf(partName).Count > 0 || externalCharts.Contains(partName) == true;
     }
 
     /// <summary>
@@ -170,7 +200,7 @@ internal sealed class ActiveContentRemoval
             }
         }
 
-        return new ActiveContentRemoval(removed, shapes, Reachable(scan, removed, workbookPath), true);
+        return new ActiveContentRemoval(removed, shapes, Reachable(scan, removed, workbookPath), true) { externalCharts = scan.ExternalCharts };
     }
 
     /// <summary>
@@ -202,6 +232,11 @@ internal sealed class ActiveContentRemoval
         {
             CleanChildren(document.Root, RemovedIds(name), RemovedShapesOf(name));
             MakePlainTable(document.Root);
+
+            if (externalCharts.Contains(name) == true)
+            {
+                ChartLiterals.Convert(document.Root);
+            }
         }
 
         await using XmlWriter xml = XmlWriter.Create(target, XlsxWriter.XmlSettings);
@@ -364,9 +399,21 @@ internal sealed class ActiveContentRemoval
 
         string target = OpcPath.ResolveTarget(source, relationship.Target);
 
-        if (scan.DataMashupParts.Contains(target) == true)
+        if (scan.DataMashupParts.Contains(target) == true || scan.ConnectionCaches.Contains(target) == true)
         {
             return true;
+        }
+
+        // A pivot table on a cache of a connection goes with its cache; its cells keep the values it showed.
+        if (kind == "pivotTable" && scan.Relationships.TryGetValue(target, out IReadOnlyList<OpcRelationship>? pivotRelationships) == true)
+        {
+            foreach (OpcRelationship cache in pivotRelationships)
+            {
+                if (cache.IsExternal == false && scan.ConnectionCaches.Contains(OpcPath.ResolveTarget(target, cache.Target)) == true)
+                {
+                    return true;
+                }
+            }
         }
 
         return ActiveContentRules.OfPart(target, scan.ContentTypeOf(target)) != ActiveContent.None;

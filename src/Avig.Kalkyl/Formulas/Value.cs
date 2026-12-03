@@ -12,6 +12,9 @@ internal enum ValueKind
     Error,
     Reference,
     Array,
+
+    /// <summary>A function value: a LAMBDA, or a built-in function passed by name (GROUPBY(…, SUM)).</summary>
+    Lambda,
 }
 
 /// <summary>
@@ -33,13 +36,18 @@ internal readonly struct Value
     public static readonly Value Null = Error("#NULL!");
     public static readonly Value Calc = Error("#CALC!");
 
-    private Value(ValueKind kind, double number, string? text, RangeReference? reference, ValueArray? array)
+    /// <summary>
+    /// The reference, the array or the function: one field for the three, so that a value is 32
+    /// bytes. Arrays of millions of values are made of them (KalkylLimits.MaxArrayCells).
+    /// </summary>
+    private readonly object? payload;
+
+    private Value(ValueKind kind, double number, string? text, object? payload)
     {
         Kind = kind;
         Number = number;
         Text = text;
-        Reference = reference;
-        Array = array;
+        this.payload = payload;
     }
 
     public ValueKind Kind { get; }
@@ -50,9 +58,11 @@ internal readonly struct Value
     /// <summary>The text, or the error code for an error.</summary>
     public string? Text { get; }
 
-    public RangeReference? Reference { get; }
+    public RangeReference? Reference => payload as RangeReference;
 
-    public ValueArray? Array { get; }
+    public ValueArray? Array => payload as ValueArray;
+
+    public LambdaValue? Lambda => payload as LambdaValue;
 
     public bool IsError => Kind == ValueKind.Error;
 
@@ -73,12 +83,12 @@ internal readonly struct Value
             number = 0;
         }
 
-        return new Value(ValueKind.Number, number, null, null, null);
+        return new Value(ValueKind.Number, number, null, null);
     }
 
     public static Value FromText(string text)
     {
-        return new Value(ValueKind.Text, 0, text, null, null);
+        return new Value(ValueKind.Text, 0, text, null);
     }
 
     public static Value FromBool(bool value)
@@ -90,22 +100,27 @@ internal readonly struct Value
             number = 1;
         }
 
-        return new Value(ValueKind.Bool, number, null, null, null);
+        return new Value(ValueKind.Bool, number, null, null);
     }
 
     public static Value Error(string code)
     {
-        return new Value(ValueKind.Error, 0, code, null, null);
+        return new Value(ValueKind.Error, 0, code, null);
     }
 
     public static Value FromReference(RangeReference reference)
     {
-        return new Value(ValueKind.Reference, 0, null, reference, null);
+        return new Value(ValueKind.Reference, 0, null, reference);
     }
 
     public static Value FromArray(ValueArray array)
     {
-        return new Value(ValueKind.Array, 0, null, null, array);
+        return new Value(ValueKind.Array, 0, null, array);
+    }
+
+    public static Value FromLambda(LambdaValue lambda)
+    {
+        return new Value(ValueKind.Lambda, 0, null, lambda);
     }
 
     /// <summary>The number as Excel's General format shows it in text: up to 15 significant digits.</summary>
@@ -124,6 +139,7 @@ internal readonly struct Value
             ValueKind.Bool => "FALSE",
             ValueKind.Error => Text!,
             ValueKind.Reference => Reference!.ToString(),
+            ValueKind.Lambda => "{function}",
             ValueKind.Array => "{array " + Array!.Rows.ToString(CultureInfo.InvariantCulture) + "x" + Array.Columns.ToString(CultureInfo.InvariantCulture) + "}",
             _ => string.Empty,
         };

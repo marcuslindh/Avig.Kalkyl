@@ -42,6 +42,7 @@ internal sealed class ActiveWorkbook
     private readonly List<string> controls = [];
     private readonly List<string> oleObjects = [];
     private readonly List<string> tableParts = [];
+    private readonly List<string> pivotCaches = [];
     private readonly List<(string Path, string Content)> parts = [];
     private readonly List<(string Path, byte[] Content)> binaryParts = [];
     private int nextWorkbookId = 2;
@@ -259,16 +260,56 @@ internal sealed class ActiveWorkbook
         workbookRelationships.Add($"<Relationship Id=\"{id}\" Type=\"{Relationships}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/>");
         overrides.Add("<Override PartName=\"/xl/pivotCache/pivotCacheDefinition1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml\"/>");
         parts.Add(("xl/pivotCache/pivotCacheDefinition1.xml", $"""<pivotCacheDefinition xmlns="{Main}" refreshOnLoad="1" recordCount="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"""));
+        pivotCaches.Add($"<pivotCache cacheId=\"1\" r:id=\"{id}\"/>");
 
         return this;
     }
+
+    /// <summary>
+    /// A pivot table on the cache of a connection, as a report on the sheet: its cells hold the
+    /// values it showed, and the table part points at the cache.
+    /// </summary>
+    public ActiveWorkbook AddPivotTableOnConnection()
+    {
+        AddPivotCacheOnConnection();
+        string id = SheetId();
+        sheetRelationships.Add($"<Relationship Id=\"{id}\" Type=\"{Relationships}/pivotTable\" Target=\"../pivotTables/pivotTable1.xml\"/>");
+        overrides.Add("<Override PartName=\"/xl/pivotTables/pivotTable1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml\"/>");
+        parts.Add(("xl/pivotTables/pivotTable1.xml", $"""<pivotTableDefinition xmlns="{Main}" name="FromConnection" cacheId="1" dataCaption="Values"><location ref="C3:D5" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="0"/></pivotTableDefinition>"""));
+        parts.Add(("xl/pivotTables/_rels/pivotTable1.xml.rels", Rels($"<Relationship Id=\"rId1\" Type=\"{Relationships}/pivotCacheDefinition\" Target=\"../pivotCache/pivotCacheDefinition1.xml\"/>")));
+        SheetData += "<row r=\"3\"><c r=\"C3\" t=\"inlineStr\"><is><t>Region</t></is></c><c r=\"D3\" t=\"inlineStr\"><is><t>Sum</t></is></c></row><row r=\"4\"><c r=\"C4\" t=\"inlineStr\"><is><t>East</t></is></c><c r=\"D4\"><v>15</v></c></row><row r=\"5\"><c r=\"C5\" t=\"inlineStr\"><is><t>Total</t></is></c><c r=\"D5\"><v>15</v></c></row>";
+
+        return this;
+    }
+
+    /// <summary>
+    /// A data model (Power Pivot) as Excel 365 saves it: the model part, its connection, the
+    /// description in the workbook's extensions, the hidden _xlcn. name, and a cube function on it.
+    /// </summary>
+    public ActiveWorkbook AddDataModel()
+    {
+        AddPivotTableOnConnection();
+        string id = WorkbookId();
+        workbookRelationships.Add($"<Relationship Id=\"{id}\" Type=\"{Relationships}/powerPivotData\" Target=\"model/item.data\"/>");
+        defaults["data"] = "application/vnd.openxmlformats-officedocument.model+data";
+        binaryParts.Add(("xl/model/item.data", Encoding.ASCII.GetBytes("model")));
+        definedNames.Add("<definedName name=\"_xlcn.WorksheetConnection_Sales\" hidden=\"1\">Blad1!$A$1</definedName>");
+        WorkbookExtensions = """<extLst><ext uri="{FCE6A71B-6B00-49CD-AB44-F6B1AE7CDE65}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:dataModel><x15:modelTables><x15:modelTable id="Sales" name="Sales" connection="data"/></x15:modelTables></x15:dataModel></ext></extLst>""";
+        SheetData = SheetData.Replace("</row>", "<c r=\"E1\"><f>CUBEVALUE(\"ThisWorkbookDataModel\",\"[Measures].[Sum]\")</f><v>15</v></c></row>", StringComparison.Ordinal);
+
+        return this;
+    }
+
+    private string WorkbookExtensions { get; set; } = string.Empty;
 
     /// <summary>A chart whose series comes from another workbook.</summary>
     public ActiveWorkbook AddChartOnExternalLink()
     {
         AddExternalWorkbookLink();
         overrides.Add("<Override PartName=\"/xl/charts/chart1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>");
-        parts.Add(("xl/charts/chart1.xml", """<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>[1]Blad1!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"""));
+        drawingRelationships.Add($"<Relationship Id=\"rIdChart1\" Type=\"{Relationships}/chart\" Target=\"../charts/chart1.xml\"/>");
+        anchors.Add($"""<xdr:twoCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>9</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>15</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{nextShape++}" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{Relationships}" r:id="rIdChart1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>""");
+        parts.Add(("xl/charts/chart1.xml", """<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>[1]Blad1!$A$1:$A$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt><c:pt idx="2"><c:v>30</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"""));
 
         return this;
     }
@@ -357,7 +398,14 @@ internal sealed class ActiveWorkbook
             names = "<definedNames>" + string.Concat(definedNames) + "</definedNames>";
         }
 
-        all.Add(("xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="30625"/><workbookPr defaultThemeVersion="202300"/>{BookViews}<sheets>{string.Concat(sheets)}</sheets>{external}{names}<calcPr calcId="191029"/></workbook>"""));
+        string caches = string.Empty;
+
+        if (pivotCaches.Count > 0)
+        {
+            caches = "<pivotCaches>" + string.Concat(pivotCaches) + "</pivotCaches>";
+        }
+
+        all.Add(("xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="30625"/><workbookPr defaultThemeVersion="202300"/>{BookViews}<sheets>{string.Concat(sheets)}</sheets>{external}{names}<calcPr calcId="191029"/>{caches}{WorkbookExtensions}</workbook>"""));
         all.Add(("xl/_rels/workbook.xml.rels", Rels(string.Concat(workbookRelationships))));
         all.Add(("_rels/.rels", Rels($"<Relationship Id=\"rId1\" Type=\"{Relationships}/officeDocument\" Target=\"xl/workbook.xml\"/>")));
         string defaultTypes = string.Concat(defaults.Select(pair => $"<Default Extension=\"{pair.Key}\" ContentType=\"{pair.Value}\"/>"));

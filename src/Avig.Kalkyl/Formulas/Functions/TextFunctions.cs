@@ -51,7 +51,9 @@ internal static class TextFunctions
         table.Add("T", 1, 1, TextOnly);
         table.Add("TEXTBEFORE", 2, 6, call => TextAround(call, true));
         table.Add("TEXTAFTER", 2, 6, call => TextAround(call, false));
+        table.Add("TEXTSPLIT", 2, 6, TextSplit);
         table.Add("VALUETOTEXT", 1, 2, ValueToText);
+        table.Add("ARRAYTOTEXT", 1, 2, ArrayToText);
     }
 
     private static Value Result(string text)
@@ -745,7 +747,7 @@ internal static class TextFunctions
 
     private static Value TextOnly(FunctionCall call)
     {
-        Value value = call.Scalar(0);
+        Value value = call.First(0);
 
         if (value.Kind is ValueKind.Text or ValueKind.Error)
         {
@@ -885,6 +887,173 @@ internal static class TextFunctions
         return Value.NA;
     }
 
+    /// <summary>
+    /// TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with]):
+    /// the text split into rows at the row delimiters and each row into columns at the column
+    /// delimiters. Either delimiter can be an array of delimiters, and one of them can be left out.
+    /// Rows shorter than the longest are filled with pad_with, #N/A by default.
+    /// </summary>
+    private static Value TextSplit(FunctionCall call)
+    {
+        if (call.TryText(0, out string text, out Value error) == false)
+        {
+            return error;
+        }
+
+        if (TryDelimiters(call, 1, out List<string> columnDelimiters, out error) == false
+            || TryDelimiters(call, 2, out List<string> rowDelimiters, out error) == false)
+        {
+            return error;
+        }
+
+        if (call.TryBool(3, false, out bool ignoreEmpty, out error) == false || call.TryInteger(4, 0, out long matchMode, out error) == false)
+        {
+            return error;
+        }
+
+        if (text.Length == 0 || matchMode is not (0 or 1) || (columnDelimiters.Count == 0 && rowDelimiters.Count == 0))
+        {
+            return Value.ValueError;
+        }
+
+        StringComparison comparison = StringComparison.Ordinal;
+
+        if (matchMode == 1)
+        {
+            comparison = StringComparison.OrdinalIgnoreCase;
+        }
+
+        List<List<string>> rows = [];
+
+        foreach (string line in SplitText(text, rowDelimiters, comparison, ignoreEmpty))
+        {
+            List<string> cells = SplitText(line, columnDelimiters, comparison, ignoreEmpty);
+
+            if (cells.Count == 0)
+            {
+                continue;
+            }
+
+            rows.Add(cells);
+        }
+
+        // Nothing left once the empty pieces are ignored: Excel has no empty array.
+        if (rows.Count == 0)
+        {
+            return Value.Calc;
+        }
+
+        Value padding = Value.NA;
+
+        if (call.IsMissing(5) == false)
+        {
+            padding = call.Scalar(5);
+        }
+
+        int columns = rows.Max(row => row.Count);
+        ValueArray result = new(rows.Count, columns);
+
+        for (int row = 0; row < rows.Count; row++)
+        {
+            for (int column = 0; column < columns; column++)
+            {
+                if (column < rows[row].Count)
+                {
+                    result[row, column] = Value.FromText(rows[row][column]);
+                }
+                else
+                {
+                    result[row, column] = padding;
+                }
+            }
+        }
+
+        return Value.FromArray(result);
+    }
+
+    /// <summary>The delimiters in one argument, none when it is left out. An empty delimiter is #VALUE!.</summary>
+    private static bool TryDelimiters(FunctionCall call, int index, out List<string> delimiters, out Value error)
+    {
+        delimiters = [];
+        error = Value.Blank;
+
+        if (call.IsMissing(index) == true)
+        {
+            return true;
+        }
+
+        foreach (Value item in ItemValues(call, index))
+        {
+            Value delimiter = Coerce.ToText(item);
+
+            if (delimiter.IsError == true)
+            {
+                error = delimiter;
+
+                return false;
+            }
+
+            if (delimiter.Text!.Length == 0)
+            {
+                error = Value.ValueError;
+
+                return false;
+            }
+
+            delimiters.Add(delimiter.Text!);
+        }
+
+        return true;
+    }
+
+    /// <summary>The text cut at every delimiter, the earliest first and the longest where two start at one place.</summary>
+    private static List<string> SplitText(string text, List<string> delimiters, StringComparison comparison, bool ignoreEmpty)
+    {
+        List<string> pieces = [];
+        int start = 0;
+        int from = 0;
+
+        while (delimiters.Count > 0 && from <= text.Length)
+        {
+            int best = -1;
+            int bestLength = 0;
+
+            foreach (string delimiter in delimiters)
+            {
+                int position = text.IndexOf(delimiter, from, comparison);
+
+                if (position >= 0 && (best < 0 || position < best || (position == best && delimiter.Length > bestLength)))
+                {
+                    best = position;
+                    bestLength = delimiter.Length;
+                }
+            }
+
+            if (best < 0)
+            {
+                break;
+            }
+
+            AddPiece(pieces, text[start..best], ignoreEmpty);
+            start = best + bestLength;
+            from = start;
+        }
+
+        AddPiece(pieces, text[start..], ignoreEmpty);
+
+        return pieces;
+    }
+
+    private static void AddPiece(List<string> pieces, string piece, bool ignoreEmpty)
+    {
+        if (ignoreEmpty == true && piece.Length == 0)
+        {
+            return;
+        }
+
+        pieces.Add(piece);
+    }
+
     private static Value Around(string text, int position, int length, bool before)
     {
         if (before == true)
@@ -916,5 +1085,76 @@ internal static class TextFunctions
         }
 
         return Value.FromText(value.ToString());
+    }
+
+    /// <summary>
+    /// ARRAYTOTEXT(array, [format]): format 0 is concise (every item, separated by ", "); format 1
+    /// is strict, as an array constant would be written: text in quotes, columns separated by
+    /// commas, rows by semicolons, in braces.
+    /// </summary>
+    private static Value ArrayToText(FunctionCall call)
+    {
+        if (call.TryArray(0, out ValueArray array, out Value error) == false || call.TryInteger(1, 0, out long format, out error) == false)
+        {
+            return error;
+        }
+
+        if (format is not (0 or 1))
+        {
+            return Value.ValueError;
+        }
+
+        System.Text.StringBuilder text = new();
+
+        if (format == 1)
+        {
+            text.Append('{');
+        }
+
+        for (int row = 0; row < array.Rows; row++)
+        {
+            for (int column = 0; column < array.Columns; column++)
+            {
+                if (row > 0 || column > 0)
+                {
+                    if (format == 1 && column == 0)
+                    {
+                        text.Append(';');
+                    }
+                    else if (format == 1)
+                    {
+                        text.Append(',');
+                    }
+                    else
+                    {
+                        text.Append(", ");
+                    }
+                }
+
+                Value item = array[row, column];
+
+                // Text in quotes; a blank is nothing at all, so that it differs from "".
+                if (format == 1 && item.Kind == ValueKind.Text)
+                {
+                    text.Append('"').Append(item.ToString().Replace("\"", "\"\"", StringComparison.Ordinal)).Append('"');
+                }
+                else
+                {
+                    text.Append(item.ToString());
+                }
+
+                if (text.Length > MaxLength)
+                {
+                    return Value.ValueError;
+                }
+            }
+        }
+
+        if (format == 1)
+        {
+            text.Append('}');
+        }
+
+        return Result(text.ToString());
     }
 }

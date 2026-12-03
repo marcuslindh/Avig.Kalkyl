@@ -217,6 +217,11 @@ public class CompatibilityTests
 
         Skip.If(formulas.Count == 0, "The workbook has no formulas with a saved value.");
 
+        // A file whose values another program calculated, and that Excel does not open, has no
+        // Excel answer to compare with (LibreOffice gives #VALUE! for a circular reference, Excel 0).
+        bool other = TryValuesFrom(file, out string program);
+        Skip.If(other, $"The saved values were calculated by {program}; Excel does not open the file to give its own.");
+
         // A volatile cell (RANDBETWEEN, NOW) gets a new value on every calculation, and so does
         // everything that depends on it. Fixing it at the value Excel saved lets the cells that
         // depend on it be checked against the same input Excel used.
@@ -232,15 +237,6 @@ public class CompatibilityTests
         {
             if (IsVolatile(formula) == true)
             {
-                continue;
-            }
-
-            // Structured references (Table1[Column]) are not supported; the formula gives #REF!.
-            // They are counted apart so that the test shows what the engine does wrong elsewhere.
-            if (formula.Contains('[', StringComparison.Ordinal) == true)
-            {
-                result.Unsupported++;
-
                 continue;
             }
 
@@ -316,6 +312,25 @@ public class CompatibilityTests
         }
 
         return CultureInfo.GetCultureInfo("en-US");
+    }
+
+    /// <summary>The program files.json says calculated the saved values, when Excel cannot be asked.</summary>
+    private static bool TryValuesFrom(string file, out string program)
+    {
+        program = string.Empty;
+        using System.Text.Json.JsonDocument manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ProjectDirectory(), "files.json")));
+
+        foreach (System.Text.Json.JsonElement entry in manifest.RootElement.GetProperty("files").EnumerateArray())
+        {
+            if (entry.GetProperty("name").GetString() == file && entry.TryGetProperty("values", out System.Text.Json.JsonElement values) == true)
+            {
+                program = values.GetString() ?? string.Empty;
+
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsVolatile(string formula)

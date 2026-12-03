@@ -63,6 +63,15 @@ public sealed class Workbook
     /// <summary>The bytes of the file that was opened, or null for a new workbook.</summary>
     internal byte[]? Package { get; }
 
+    /// <summary>The cm values of the opened file that mark a dynamic array formula (see <see cref="DynamicArrayMetadata"/>).</summary>
+    internal IReadOnlySet<int> DynamicArrayIndexes { get; set; } = new HashSet<int>();
+
+    /// <summary>Whether the opened file has a metadata part, so that the package cannot write its own.</summary>
+    internal bool HasSheetMetadata { get; set; }
+
+    /// <summary>The cm value dynamic array formulas get while the workbook is saved; 0 when they cannot be marked.</summary>
+    internal int ArrayMetadataIndex { get; set; }
+
     internal StyleTable Styles { get; }
 
     internal string? WorkbookPath { get; }
@@ -348,8 +357,22 @@ public sealed class Workbook
 
     /// <summary>
     /// Evaluates a formula against the workbook as it is, without storing anything. Formula cells
-    /// it reads give their stored results, so recalculate first if cells have changed.
+    /// it reads give their stored results, so recalculate first if cells have changed. The formula
+    /// is evaluated as Excel 365 evaluates a formula typed in a cell, with functions called once for
+    /// each item of an array (ABS(A1:A3)); a result that is an array gives its first value.
     /// </summary>
+    /// <param name="formula">The formula, built with <see cref="Fx"/>: <c>Fx.Sum(Fx.Ref(budget, "B2:B9"))</c>.</param>
+    /// <param name="sheet">The sheet that references without a sheet name point to; the first sheet when null.</param>
+    /// <param name="cancellationToken">Stops a formula that takes too long; it throws OperationCanceledException.</param>
+    /// <returns>The result, or Invalid when the formula cannot be parsed.</returns>
+    public Result<CellValue> Evaluate(FxValue formula, Worksheet? sheet = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(formula);
+
+        return Evaluate(formula.ToString(), sheet, cancellationToken);
+    }
+
+    /// <summary>As <see cref="Evaluate(FxValue, Worksheet?, CancellationToken)"/>, for a formula written as text.</summary>
     /// <param name="formula">The formula, with or without a leading <c>=</c>, such as <c>SUM(Budget!B2:B9)</c>.</param>
     /// <param name="sheet">The sheet that references without a sheet name point to; the first sheet when null.</param>
     /// <param name="cancellationToken">Stops a formula that takes too long; it throws OperationCanceledException.</param>
@@ -371,7 +394,7 @@ public sealed class Workbook
             return Result<CellValue>.Invalid(parsed.Error!);
         }
 
-        Formulas.Evaluator evaluator = new(this, Clock.GetLocalNow().DateTime) { CancellationToken = cancellationToken };
+        Formulas.Evaluator evaluator = new(this, Clock.GetLocalNow().DateTime) { CancellationToken = cancellationToken, Lifting = true };
 
         Formulas.EvaluationContext evaluationContext = new(context, 0, 0);
 
@@ -386,7 +409,7 @@ public sealed class Workbook
 
     /// <summary>
     /// The limits the workbook was opened with; <see cref="KalkylLimits.Default"/> for a new one.
-    /// <see cref="KalkylLimits.MaxArrayCells"/> also applies to recalculation and <see cref="Evaluate"/>.
+    /// <see cref="KalkylLimits.MaxArrayCells"/> also applies to recalculation and <see cref="Evaluate(string, Worksheet?, CancellationToken)"/>.
     /// </summary>
     public KalkylLimits Limits { get; set; } = KalkylLimits.Default;
 
@@ -532,6 +555,16 @@ public sealed class Workbook
             return Result.Invalid($"The workbook has {reason}, which the package cannot take out without breaking the workbook. Remove it in Excel.");
         }
 
+        // The cube functions read the data model through its connection, which goes: they keep
+        // the values they last had, as formulas on another workbook do.
+        if (RemovingActiveContent == false && Scan.Found.HasFlag(ActiveContent.DataConnections) == true)
+        {
+            foreach (Worksheet sheet in sheets)
+            {
+                sheet.ReplaceFormulas(formula => formula.Contains("CUBE", StringComparison.OrdinalIgnoreCase) == true && Formulas.FormulaLexer.Tokenize(formula).IsSuccess(out List<Formulas.Token>? tokens) == true && tokens.Any(token => token.Kind == Formulas.TokenKind.Function && Formulas.FormulaParser.NormalizeName(token.Text).StartsWith("CUBE", StringComparison.Ordinal) == true) == true);
+            }
+        }
+
         if (RemovingActiveContent == false && Scan.Found.HasFlag(ActiveContent.ExternalReferences) == true)
         {
             foreach (Worksheet sheet in sheets)
@@ -587,6 +620,203 @@ public sealed class Workbook
     internal void AddLoadedSheet(Worksheet sheet)
     {
         sheets.Add(sheet);
+    }
+
+    /// <summary>
+    /// The renames and removals of sheets since the file was opened, in order; a removed sheet has
+    /// no new name, and the tab order before its removal, for 3D ranges that end on it.
+    /// </summary>
+    internal List<(string OldName, string? NewName, IReadOnlyList<string> Order)> SheetNameChanges { get; } = [];
+
+    /// <summary>The workbook relationships of the opened file's sheets that were removed.</summary>
+    internal HashSet<string> RemovedSheetRelationships { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>A formula from the opened file (a defined name, a chart series) with the sheet renames and removals made since.</summary>
+    internal string ApplySheetNameChanges(string formula)
+    {
+        foreach ((string oldName, string? newName, IReadOnlyList<string> order) in SheetNameChanges)
+        {
+            formula = Formulas.SheetNames.Rename(formula, oldName, newName, order);
+        }
+
+        return formula;
+    }
+
+    internal Result RenameSheet(Worksheet sheet, string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        Result validation = XlsxWriter.ValidateName(name);
+
+        if (validation.IsFailure(out string? error, out ResultStatus status) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        if (string.Equals(sheet.Name, name, StringComparison.Ordinal) == true)
+        {
+            return Result.Success();
+        }
+
+        if (sheets.Exists(other => ReferenceEquals(other, sheet) == false && string.Equals(other.Name, name, StringComparison.OrdinalIgnoreCase) == true))
+        {
+            return Result.Conflict($"A sheet named '{name}' already exists. Excel compares sheet names without regard to case.");
+        }
+
+        string oldName = sheet.Name;
+        ChangeSheetReferences(oldName, name);
+        sheet.Name = name;
+
+        foreach ((string tableName, (string Sheet, CellRange Range) table) in Pivots.Loaded.Tables.ToList())
+        {
+            if (string.Equals(table.Sheet, oldName, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                Pivots.Loaded.Tables[tableName] = (name, table.Range);
+            }
+        }
+
+        MarkChanged();
+
+        return Result.Success();
+    }
+
+    /// <summary>
+    /// Removes a worksheet, as deleting the tab in Excel does: formulas and defined names that
+    /// refer to it become #REF!, the names that belong to it go, and what only the sheet used
+    /// (its drawings, charts, comments, tables) is left out of the saved file.
+    /// </summary>
+    /// <param name="sheet">The sheet, of this workbook.</param>
+    /// <returns>
+    /// Success; Invalid for the last worksheet (Excel needs one), or for a sheet that holds a pivot
+    /// table or is the source of one, which would be left without its data.
+    /// </returns>
+    public Result RemoveSheet(Worksheet sheet)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
+
+        if (ReferenceEquals(sheet.Workbook, this) == false || sheets.Contains(sheet) == false)
+        {
+            throw new ArgumentException("The sheet belongs to another workbook, or was removed already.", nameof(sheet));
+        }
+
+        if (sheets.Count == 1)
+        {
+            return Result.Invalid($"'{sheet.Name}' is the only worksheet; Excel does not open a workbook without one.");
+        }
+
+        bool pivots = Pivots.Created.Any(pivot => ReferenceEquals(pivot.Sheet, sheet) || ReferenceEquals(pivot.Source.Sheet, sheet))
+            || Pivots.Loaded.Grids.Any(grid => ReferenceEquals(grid.Sheet, sheet))
+            || Pivots.Loaded.Caches.Any(cache => cache.Source.StartsWith(Formulas.FormulaLexer.QuoteSheet(sheet.Name) + "!", StringComparison.OrdinalIgnoreCase) == true || cache.Source.StartsWith(sheet.Name + "!", StringComparison.OrdinalIgnoreCase) == true);
+
+        if (pivots == true)
+        {
+            return Result.Invalid($"'{sheet.Name}' holds a pivot table or the data of one; remove the pivot table in Excel first.");
+        }
+
+        int index = sheet.Index;
+        ChangeSheetReferences(sheet.Name, null);
+        sheets.Remove(sheet);
+
+        for (int position = index; position < sheets.Count; position++)
+        {
+            sheets[position].Index = position;
+        }
+
+        // The names that belonged to the sheet go; those of the sheets after it move up.
+        DefinedNames.RemoveAll(name => name.Scope == index);
+
+        for (int position = 0; position < DefinedNames.Count; position++)
+        {
+            if (DefinedNames[position].Scope > index)
+            {
+                DefinedNames[position] = DefinedNames[position] with { Scope = DefinedNames[position].Scope - 1 };
+            }
+        }
+
+        if (sheet.Source is not null)
+        {
+            RemovedSheetRelationships.Add(sheet.Source.RelationshipId);
+        }
+
+        changedCells.RemoveWhere(changed => ReferenceEquals(changed.Sheet, sheet));
+        MarkChanged();
+
+        return Result.Success();
+    }
+
+    /// <summary>Removes the worksheet with a name, without regard to case.</summary>
+    /// <param name="name">The name on the tab.</param>
+    /// <returns>As <see cref="RemoveSheet(Worksheet)"/>, or NotFound.</returns>
+    public Result RemoveSheet(string name)
+    {
+        if (Sheet(name).IsFailure(out string? error, out ResultStatus status, out Worksheet? sheet) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        return RemoveSheet(sheet);
+    }
+
+    /// <summary>Points every formula and defined name at the new name of a sheet, or makes them #REF! when it is removed.</summary>
+    private void ChangeSheetReferences(string oldName, string? newName)
+    {
+        List<string> order = [.. DeclaredOrder()];
+        foreach (Worksheet each in sheets)
+        {
+            List<(int Row, int Column, string Formula)> changed = [];
+
+            foreach ((int row, RowEntry entry) in each.RowEntries)
+            {
+                foreach ((int column, CellEntry cell) in entry.Cells)
+                {
+                    if (cell.Cell.Formula is string formula && formula.Contains('!', StringComparison.Ordinal) == true)
+                    {
+                        string updated = Formulas.SheetNames.Rename(formula, oldName, newName, order);
+
+                        if (string.Equals(updated, formula, StringComparison.Ordinal) == false)
+                        {
+                            changed.Add((row, column, updated));
+                        }
+                    }
+                }
+            }
+
+            foreach ((int row, int column, string formula) in changed)
+            {
+                each.ReplaceFormula(row, column, formula);
+
+                // A formula that lost its sheet is calculated again (it is #REF! now).
+                if (newName is null)
+                {
+                    MarkChanged(each, row, column);
+                }
+            }
+        }
+
+        for (int position = 0; position < DefinedNames.Count; position++)
+        {
+            DefinedNames[position] = DefinedNames[position] with { Formula = Formulas.SheetNames.Rename(DefinedNames[position].Formula, oldName, newName, order) };
+        }
+
+        foreach (Worksheet each in sheets)
+        {
+            each.Extras.ChangeRuleFormulas(formula => Formulas.SheetNames.Rename(formula, oldName, newName, order));
+        }
+
+        if (Package is not null)
+        {
+            SheetNameChanges.Add((oldName, newName, order));
+        }
+    }
+
+    /// <summary>The names of the sheets in tab order, chart and macro sheets of the opened file included, as 3D ranges count them.</summary>
+    private IEnumerable<string> DeclaredOrder()
+    {
+        if (Package is null)
+        {
+            return sheets.Select(sheet => sheet.Name);
+        }
+
+        return SheetList.Create(this, new HashSet<string>(StringComparer.Ordinal)).Slots.Select(slot => slot.Model?.Name ?? slot.Original!.Name);
     }
 
     private static async Task<Result<Workbook>> OpenBytesAsync(byte[] bytes, KalkylLimits limits, CancellationToken cancellationToken)

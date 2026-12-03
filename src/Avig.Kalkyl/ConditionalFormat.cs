@@ -120,7 +120,16 @@ public sealed class ConditionalFormat
 
     internal bool Negated { get; private init; }
 
-    internal IReadOnlyList<string> Arguments { get; private init; } = [];
+    internal IReadOnlyList<string> Arguments { get; private set; } = [];
+
+    /// <summary>The rule with its formulas changed (a sheet renamed or removed); the rule is otherwise the same.</summary>
+    internal ConditionalFormat WithArguments(IReadOnlyList<string> arguments)
+    {
+        ConditionalFormat copy = (ConditionalFormat)MemberwiseClone();
+        copy.Arguments = arguments;
+
+        return copy;
+    }
 
     internal IReadOnlyList<string> Colors { get; private init; } = [];
 
@@ -206,6 +215,17 @@ public sealed class ConditionalFormat
     public static ConditionalFormat WhenFormula(string formula, Style style)
     {
         return new ConditionalFormat(ConditionalFormatKind.Expression, CheckStyle(style)) { Arguments = [CheckFormula(formula, nameof(formula))] };
+    }
+
+    /// <summary>Applies a style when a formula built with <see cref="Fx"/> is true: <c>WhenFormula(Fx.Ref("$C2") &lt; Fx.Today(), style)</c>.</summary>
+    /// <param name="formula">The condition.</param>
+    /// <param name="style">The style.</param>
+    /// <returns>The rule.</returns>
+    public static ConditionalFormat WhenFormula(FxLogical formula, Style style)
+    {
+        ArgumentNullException.ThrowIfNull(formula);
+
+        return WhenFormula(formula.ToString(), style);
     }
 
     /// <summary>Applies a style when the cell's text contains a text, without regard to case.</summary>

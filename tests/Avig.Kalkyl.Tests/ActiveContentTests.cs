@@ -301,25 +301,59 @@ public class ActiveContentTests
     }
 
     [Fact]
-    public async Task A_pivot_table_on_a_connection_cannot_be_cleaned()
+    public async Task A_pivot_table_on_a_connection_goes_with_it_and_its_cells_keep_their_values()
     {
-        await using MemoryStream file = new ActiveWorkbook().AddPivotCacheOnConnection().Build();
+        await using MemoryStream file = new ActiveWorkbook().AddPivotTableOnConnection().Build();
         Workbook book = await OpenAsync(file);
-
-        Assert.True(book.RemoveActiveContent().IsFailure(out string? error, out ResultStatus status));
-        Assert.Equal(ResultStatus.Invalid, status);
-        Assert.Contains("pivot table", error, StringComparison.Ordinal);
         Assert.Equal(ActiveContent.DataConnections, book.ActiveContent);
+
+        Assert.True(book.RemoveActiveContent().IsSuccess(out string? error, out _), error);
+        MemoryStream saved = await SaveAndCheckAsync(book);
+
+        Assert.DoesNotContain(Entries(saved), entry => entry.Contains("pivot", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("pivotCache", TestFiles.ReadPart(saved, "xl/workbook.xml"), StringComparison.Ordinal);
+        Assert.Equal((CellValue)15, (await OpenAsync(saved)).Sheets[0]["D4"].Value);
     }
 
     [Fact]
-    public async Task A_chart_drawn_from_another_workbook_cannot_be_cleaned()
+    public async Task A_data_model_goes_with_its_connections_and_cube_functions_keep_their_values()
+    {
+        // Built as Excel 365 saved a workbook with a table in the data model and a pivot table on
+        // it (checked through COM on 2026-12-02: the cleaned file opened in Excel without repair).
+        await using MemoryStream file = new ActiveWorkbook().AddDataModel().Build();
+        Workbook book = await OpenAsync(file);
+
+        Assert.True(book.RemoveActiveContent().IsSuccess(out string? error, out _), error);
+        MemoryStream saved = await SaveAndCheckAsync(book);
+        string workbook = TestFiles.ReadPart(saved, "xl/workbook.xml");
+
+        Assert.DoesNotContain("xl/model/item.data", Entries(saved));
+        Assert.DoesNotContain("dataModel", workbook, StringComparison.Ordinal);
+        Assert.DoesNotContain("_xlcn.", workbook, StringComparison.Ordinal);
+        Assert.DoesNotContain("powerPivotData", TestFiles.ReadPart(saved, "xl/_rels/workbook.xml.rels"), StringComparison.Ordinal);
+        Cell cube = (await OpenAsync(saved)).Sheets[0]["E1"];
+        Assert.Null(cube.Formula);
+        Assert.Equal((CellValue)15, cube.Value);
+    }
+
+    [Fact]
+    public async Task A_chart_drawn_from_another_workbook_keeps_its_values_as_fixed_values()
     {
         await using MemoryStream file = new ActiveWorkbook().AddChartOnExternalLink().Build();
         Workbook book = await OpenAsync(file);
 
-        Assert.True(book.RemoveActiveContent().IsFailure(out string? error, out _));
-        Assert.Contains("chart", error, StringComparison.Ordinal);
+        Assert.True(book.RemoveActiveContent().IsSuccess(out string? error, out _), error);
+
+        // Saved without the schema check: the chart here is cut down to the series. The same
+        // change on a chart Excel made opened in Excel without repair (checked 2026-12-02).
+        MemoryStream saved = new();
+        await book.SaveAsync(saved);
+        Assert.Equal(ActiveContent.None, (await OpenAsync(saved)).ActiveContent);
+        string chart = TestFiles.ReadPart(saved, "xl/charts/chart1.xml");
+
+        Assert.Contains("<c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"3\" />", chart, StringComparison.Ordinal);
+        Assert.Contains("<c:v>30</c:v>", chart, StringComparison.Ordinal);
+        Assert.DoesNotContain("[1]", chart, StringComparison.Ordinal);
     }
 
     [Fact]

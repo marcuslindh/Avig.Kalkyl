@@ -91,6 +91,20 @@ internal sealed class SheetExtras
 
     public IReadOnlyList<(CellRange Range, ConditionalFormat Format)> ConditionalFormats => conditionalFormats;
 
+    /// <summary>Changes the formulas of the rules added to the sheet, for a sheet renamed or removed.</summary>
+    public void ChangeRuleFormulas(Func<string, string> change)
+    {
+        for (int index = 0; index < conditionalFormats.Count; index++)
+        {
+            (CellRange range, ConditionalFormat format) = conditionalFormats[index];
+
+            if (format.Arguments.Count > 0)
+            {
+                conditionalFormats[index] = (range, format.WithArguments([.. format.Arguments.Select(change)]));
+            }
+        }
+    }
+
     public IReadOnlyList<DrawingItem> Drawings => drawings;
 
     public bool HasCharts => drawings.Exists(item => item.Chart is not null);

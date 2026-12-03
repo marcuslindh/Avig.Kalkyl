@@ -291,11 +291,27 @@ internal static class PivotReader
             return;
         }
 
+        int headerRows = 1;
+        int totalsRows = 0;
+
+        if (int.TryParse((string?)table.Attribute("headerRowCount"), out int headers) == true)
+        {
+            headerRows = Math.Clamp(headers, 0, 1);
+        }
+
+        if (int.TryParse((string?)table.Attribute("totalsRowCount"), out int totals) == true)
+        {
+            totalsRows = Math.Clamp(totals, 0, 1);
+        }
+
+        List<string> columns = [.. table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn").Select(column => (string?)column.Attribute("name") ?? string.Empty)];
+
         foreach (string attribute in new[] { "displayName", "name" })
         {
             if ((string?)table.Attribute(attribute) is string name && name.Length > 0)
             {
                 loaded.Tables.TryAdd(name, (sheet.Name, range));
+                loaded.TableDefinitions.TryAdd(name, new Formulas.TableDefinition(name, sheet, range, headerRows, totalsRows, columns));
             }
         }
     }

@@ -48,19 +48,48 @@ Kvarstående avvikelser:
 
 - **Två fel samtidigt:** när två argument är fel samtidigt väljer Excel ibland det andra felet. Det gäller till exempel BITAND, DEC2BIN, DELTA, F.DIST, T.DIST och DECIMAL.
 - **CHOOSE:** med en matris som index över referenser ger CHOOSE `#VALUE!`.
-- **Saknade funktioner:** TEXTSPLIT och de gamla namnen BETADIST, BETAINV, CHIDIST, CHIINV, CHITEST, CRITBINOM, FDIST, FINV, FTEST, GAMMADIST, GAMMAINV, HYPGEOMDIST, LOGINV, LOGNORMDIST, NEGBINOMDIST, TDIST, TINV, TTEST, WEIBULL och ZTEST. De ger `#NAME?`.
 - **Tal som blir text** (`1/3&""`) skrivs alltid med punkt. `Workbook.Culture` styr bara hur text läses som tal.
 - **Formler som Excel vägrar:** motorn räknar ut formler som Excel inte låter en skriva in, som RANK med en matris och IFS med ett udda antal argument.
 
 TEXT, DOLLAR och FIXED gick inte att jämföra, eftersom Excel på maskinen är svenskt och formatkoderna där är lokala.
 
+2026-12-03, senare: formler byggda i C# (`Fx`), som alternativ till text. En metod per funktion
+(409), genererad från `Fx/functions.txt`, med fyra värdetyper så att fel sorts argument, fel antal
+argument och felstavade funktioner blir kompileringsfel. Beslutet och de bortvalda alternativen
+(bara antal argument, typer per matris, en Roslyn-generator) står i Knowledge.
+
+2026-12-03: lyftning (en funktion som vill ha ett värde och får en matris räknas ut för varje
+element, `SUMIFS(B:B,A:A,D1#)`; facit 68 formler i `LiftingTests`), 3D-referenser (72 formler i
+`ThreeDReferenceTests`), och namnbyten som följs av villkorsstyrd formatering och dataverifiering.
+Arbetsboken med 478 000 formler öppnas på 4,7 s (förut 7,3), räknas om på 3,1 s (4,5) och sparas
+på 2,3 s (2,6): en cell med den vanliga formen läses utan en egen XmlReader, en delad formel
+tolkas en gång och flyttas när den räknas ut, och formler utan nyare funktioner tokeniseras inte
+när de sparas.
+
+2026-12-02, senare samma dag: Excel 365:s dynamiska matriser (spill, `A1#`, `#SPILL!`, metadata.xml),
+FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, VSTACK, HSTACK, TAKE, DROP, CHOOSECOLS,
+CHOOSEROWS, TOCOL, TOROW, WRAPROWS, WRAPCOLS, EXPAND, LET, LAMBDA, MAP, REDUCE, SCAN, BYROW,
+BYCOL, MAKEARRAY, REGEXTEST, REGEXEXTRACT, REGEXREPLACE, GROUPBY, PIVOTBY, ARRAYTOTEXT och
+ANCHORARRAY, strukturerade referenser, `Worksheet.Rename` och `Workbook.RemoveSheet`, och prefixen
+`_xlfn.`/`_xlpm.`/`_xleta.` när formler skrivs. Facit är Excel 365 via COM
+(`ArrayAndLambdaFunctionTests`, 309 formler; spill, tabeller och namnbyten i filer som Excel öppnade
+utan reparation).
+
+2026-12-02 kom de saknade funktionerna till: TEXTSPLIT, de gamla namnen BETADIST, BETAINV, CHIDIST, CHIINV, CHITEST, CRITBINOM, FDIST, FINV, FTEST, GAMMADIST, GAMMAINV, HYPGEOMDIST, LOGINV, LOGNORMDIST, NEGBINOMDIST, TDIST, TINV, TTEST, WEIBULL och ZTEST, och de moderna som också saknades: BETA.INV, BINOM.INV, CHISQ.TEST, F.INV.RT, F.TEST, GAMMA.INV, HYPGEOM.DIST, NEGBINOM.DIST, T.TEST och Z.TEST. 377 funktioner. Facit är Excel 365 via COM för 120 formler (`LegacyAndInferenceFunctionTests`). Excel 365 ger 0 i stället för `#NUM!` för ett omöjligt utfall i HYPGEOM.DIST, tvärtemot dokumentationen,.
+
 ## Medvetna begränsningar
 
-- Inget dynamiskt "spill": ett matrisresultat visar sitt första värde.
-- Strukturerade tabellreferenser (`Tabell[Kolumn]`) ger `#REF!`; R1C1 i INDIRECT stöds inte;
-  externa arbetsböcker stöds inte.
-- Blad kan läggas till men inte tas bort eller döpas om i dokumentmodellen (formler och
-  definierade namn som pekar på bladet skulle behöva skrivas om).
+- En formel från `Cell.FromFormula` är en dynamisk matrisformel och spiller; en formel ur en fil
+  spiller bara när filen markerar den så (`cm` i metadata.xml), och bara då lyfts funktionerna
+  över matriser (en äldre formel skär av området med sin rad, som i Excel).
+- 3D-referenser räknas ut i de funktioner Excel tar dem i (SUM, AVERAGE, COUNT, MAX, MIN,
+  STDEV …, CONCAT, TEXTJOIN, AND, OR), men inte i VSTACK och HSTACK. R1C1 i INDIRECT stöds inte;
+  externa arbetsböcker stöds inte. Strukturerade referenser fungerar mot tabellerna i en öppnad
+  fil; en tabell kan inte läggas till via API:et.
+- Ett blad som döps om eller tas bort följs av formler, definierade namn, diagramserier,
+  pivotcacher och formlerna i villkorsstyrd formatering och dataverifiering (också x14), men
+  inte av länkar till celler (`location`): Excel ändrar dem inte heller (kontrollerat via COM
+  2026-12-03). Ett borttaget blad blir `#REF!` i stället för Excels `#REF!$A$1`.
 - Ändrar man rubrikcellerna i en Excel-tabell blir tabelldefinitionen inaktuell.
 - Skrivaren använder inline-strängar; Excel gör om dem till delade strängar när filen sparas.
 

@@ -1,0 +1,418 @@
+# The worksheet functions as Fx methods. tools/Avig.Kalkyl.FxGen turns this table into
+# Fx.Functions.g.cs; FxTests checks that the file is up to date and that every function the
+# formula engine has is here, with the engine's number of arguments.
+#
+# NAME CsName Returns argument...
+#   Returns: N number, T text, L logical, R reference, A any (or an array); ! = written by hand in Fx.cs
+#   Argument: name:Kind, Kind N T L R as above, V any value, F a function (FxLambda)
+#     name:K?  optional     name:K+  one or more     name:K*  any number
+#     [a:K,b:K]+ / [a:K,b:K]*  pairs that repeat
+ABS Abs N number:N
+ACOS Acos N number:N
+ACOSH Acosh N number:N
+ACOT Acot N number:N
+ACOTH Acoth N number:N
+ADDRESS Address T row:N column:N absoluteKind:N? a1Style:L? sheet:T?
+AGGREGATE Aggregate N function:N options:N reference:V+
+ANCHORARRAY AnchorArray R reference:R
+AND And L logical:L+
+ARABIC Arabic N text:T
+AREAS Areas N reference:R
+ARRAYTOTEXT ArrayToText T array:V format:N?
+ASIN Asin N number:N
+ASINH Asinh N number:N
+ATAN Atan N number:N
+ATAN2 Atan2 N x:N y:N
+ATANH Atanh N number:N
+AVEDEV AveDev N number:N+
+AVERAGE Average N number:N+
+AVERAGEA AverageA N value:V+
+AVERAGEIF AverageIf N range:R criteria:V averageRange:R?
+AVERAGEIFS AverageIfs N averageRange:R [criteriaRange:R,criteria:V]+
+BASE Base T number:N radix:N minLength:N?
+BETA.DIST BetaDist N x:N alpha:N beta:N cumulative:L lower:N? upper:N?
+BETA.INV BetaInv N probability:N alpha:N beta:N lower:N? upper:N?
+BETADIST BetaDistLegacy N x:N alpha:N beta:N lower:N? upper:N?
+BETAINV BetaInvLegacy N probability:N alpha:N beta:N lower:N? upper:N?
+BIN2DEC Bin2Dec N number:V
+BIN2HEX Bin2Hex T number:V places:N?
+BIN2OCT Bin2Oct T number:V places:N?
+BINOM.DIST BinomDist N successes:N trials:N probability:N cumulative:L
+BINOM.INV BinomInv N trials:N probability:N alpha:N
+BINOMDIST BinomDistLegacy N successes:N trials:N probability:N cumulative:L
+BITAND BitAnd N number1:N number2:N
+BITLSHIFT BitLShift N number:N shift:N
+BITOR BitOr N number1:N number2:N
+BITRSHIFT BitRShift N number:N shift:N
+BITXOR BitXor N number1:N number2:N
+BYCOL ByCol A array:V function:F
+BYROW ByRow A array:V function:F
+CEILING Ceiling N number:N significance:N
+CEILING.MATH CeilingMath N number:N significance:N? mode:N?
+CEILING.PRECISE CeilingPrecise N number:N significance:N?
+CHAR Char T number:N
+CHIDIST ChiDist N x:N degreesFreedom:N
+CHIINV ChiInv N probability:N degreesFreedom:N
+CHISQ.DIST ChiSqDist N x:N degreesFreedom:N cumulative:L
+CHISQ.DIST.RT ChiSqDistRT N x:N degreesFreedom:N
+CHISQ.INV ChiSqInv N probability:N degreesFreedom:N
+CHISQ.INV.RT ChiSqInvRT N probability:N degreesFreedom:N
+CHISQ.TEST ChiSqTest N actual:N expected:N
+CHITEST ChiTest N actual:N expected:N
+CHOOSE Choose A index:N value:V+
+CHOOSECOLS ChooseCols A array:V column:N+
+CHOOSEROWS ChooseRows A array:V row:N+
+CLEAN Clean T text:T
+CODE Code N text:T
+COLUMN Column N reference:R?
+COLUMNS Columns N array:V
+COMBIN Combin N number:N chosen:N
+COMBINA CombinA N number:N chosen:N
+CONCAT Concat T text:V+
+CONCATENATE Concatenate T text:V+
+CONFIDENCE Confidence N alpha:N standardDeviation:N size:N
+CONFIDENCE.NORM ConfidenceNorm N alpha:N standardDeviation:N size:N
+CORREL Correl N array1:N array2:N
+COS Cos N number:N
+COSH Cosh N number:N
+COT Cot N number:N
+COTH Coth N number:N
+COUNT Count N value:V+
+COUNTA CountA N value:V+
+COUNTBLANK CountBlank N range:R
+COUNTIF CountIf N range:R criteria:V
+COUNTIFS CountIfs N [criteriaRange:R,criteria:V]+
+COVAR Covar N array1:N array2:N
+COVARIANCE.P CovarianceP N array1:N array2:N
+COVARIANCE.S CovarianceS N array1:N array2:N
+CRITBINOM CritBinom N trials:N probability:N alpha:N
+CSC Csc N number:N
+CSCH Csch N number:N
+CUMIPMT CumIPmt N rate:N periods:N presentValue:N startPeriod:N endPeriod:N type:N
+CUMPRINC CumPrinc N rate:N periods:N presentValue:N startPeriod:N endPeriod:N type:N
+DATE Date N year:N month:N day:N
+DATEDIF DateDif N startDate:N endDate:N unit:T
+DATEVALUE DateValue N text:T
+DAVERAGE DAverage N database:V field:V criteria:V
+DAY Day N date:N
+DAYS Days N endDate:N startDate:N
+DAYS360 Days360 N startDate:N endDate:N european:L?
+DB Db N cost:N salvage:N life:N period:N month:N?
+DCOUNT DCount N database:V field:V criteria:V?
+DCOUNTA DCountA N database:V field:V criteria:V?
+DDB Ddb N cost:N salvage:N life:N period:N factor:N?
+DEC2BIN Dec2Bin T number:N places:N?
+DEC2HEX Dec2Hex T number:N places:N?
+DEC2OCT Dec2Oct T number:N places:N?
+DECIMAL Decimal N text:T radix:N
+DEGREES Degrees N angle:N
+DELTA Delta N number1:N number2:N?
+DEVSQ DevSq N number:N+
+DGET DGet A database:V field:V criteria:V
+DMAX DMax N database:V field:V criteria:V
+DMIN DMin N database:V field:V criteria:V
+DOLLAR Dollar T number:N decimals:N?
+DOLLARDE DollarDe N fractionalDollar:N fraction:N
+DOLLARFR DollarFr N decimalDollar:N fraction:N
+DPRODUCT DProduct N database:V field:V criteria:V
+DROP Drop A array:V rows:N columns:N?
+DSTDEV DStDev N database:V field:V criteria:V
+DSTDEVP DStDevP N database:V field:V criteria:V
+DSUM DSum N database:V field:V criteria:V
+DVAR DVar N database:V field:V criteria:V
+DVARP DVarP N database:V field:V criteria:V
+EDATE EDate N startDate:N months:N
+EFFECT Effect N nominalRate:N periodsPerYear:N
+EOMONTH EOMonth N startDate:N months:N
+ERF Erf N lowerLimit:N upperLimit:N?
+ERF.PRECISE ErfPrecise N x:N
+ERFC Erfc N x:N
+ERFC.PRECISE ErfcPrecise N x:N
+ERROR.TYPE ErrorType N error:V
+EVEN Even N number:N
+EXACT Exact L text1:T text2:T
+EXP Exp N number:N
+EXPAND Expand A array:V rows:N columns:N? padWith:V?
+EXPON.DIST ExponDist N x:N lambda:N cumulative:L
+EXPONDIST ExponDistLegacy N x:N lambda:N cumulative:L
+F.DIST FDist N x:N degreesFreedom1:N degreesFreedom2:N cumulative:L
+F.DIST.RT FDistRT N x:N degreesFreedom1:N degreesFreedom2:N
+F.INV.RT FInvRT N probability:N degreesFreedom1:N degreesFreedom2:N
+F.TEST FTest N array1:N array2:N
+FACT Fact N number:N
+FACTDOUBLE FactDouble N number:N
+FALSE False L
+FDIST FDistLegacy N x:N degreesFreedom1:N degreesFreedom2:N
+FILTER Filter A array:V include:V ifEmpty:V?
+FIND Find N findText:T withinText:T startNumber:N?
+FINV FInv N probability:N degreesFreedom1:N degreesFreedom2:N
+FISHER Fisher N x:N
+FISHERINV FisherInv N y:N
+FIXED Fixed T number:N decimals:N? noCommas:L?
+FLOOR Floor N number:N significance:N
+FLOOR.MATH FloorMath N number:N significance:N? mode:N?
+FLOOR.PRECISE FloorPrecise N number:N significance:N?
+FORECAST Forecast N x:N knownYs:N knownXs:N
+FORECAST.LINEAR ForecastLinear N x:N knownYs:N knownXs:N
+FORMULATEXT FormulaText T reference:R
+FTEST FTestLegacy N array1:N array2:N
+FV Fv N rate:N periods:N payment:N presentValue:N? type:N?
+FVSCHEDULE FvSchedule N principal:N schedule:N
+GAMMA Gamma N x:N
+GAMMA.DIST GammaDist N x:N alpha:N beta:N cumulative:L
+GAMMA.INV GammaInv N probability:N alpha:N beta:N
+GAMMADIST GammaDistLegacy N x:N alpha:N beta:N cumulative:L
+GAMMAINV GammaInvLegacy N probability:N alpha:N beta:N
+GAMMALN GammaLn N x:N
+GAMMALN.PRECISE GammaLnPrecise N x:N
+GAUSS Gauss N z:N
+GCD Gcd N number:N+
+GEOMEAN GeoMean N number:N+
+GESTEP GeStep N number:N step:N?
+GETPIVOTDATA GetPivotData A dataField:T pivotTable:R [field:T,item:V]*
+GROUPBY GroupBy A rowFields:V values:V function:F fieldHeaders:N? totalDepth:N? sortOrder:N? filterArray:V? fieldRelationship:N?
+HARMEAN HarMean N number:N+
+HEX2BIN Hex2Bin T number:V places:N?
+HEX2DEC Hex2Dec N number:V
+HEX2OCT Hex2Oct T number:V places:N?
+HLOOKUP HLookup A lookupValue:V table:V rowIndex:N approximate:L?
+HOUR Hour N time:N
+HSTACK HStack A array:V+
+HYPERLINK Hyperlink A location:T friendlyName:V?
+HYPGEOM.DIST HypGeomDist N sampleSuccesses:N sampleSize:N populationSuccesses:N populationSize:N cumulative:L
+HYPGEOMDIST HypGeomDistLegacy N sampleSuccesses:N sampleSize:N populationSuccesses:N populationSize:N
+IF If A condition:L whenTrue:V? whenFalse:V?
+IFERROR IfError A value:V valueIfError:V
+IFNA IfNa A value:V valueIfNa:V
+IFS Ifs A [condition:L,value:V]+
+INDEX Index R array:V row:N column:N? area:N?
+INDIRECT Indirect R reference:T a1Style:L?
+INT Int N number:N
+INTERCEPT Intercept N knownYs:N knownXs:N
+IPMT IPmt N rate:N period:N periods:N presentValue:N futureValue:N? type:N?
+IRR Irr N values:N guess:N?
+ISBLANK IsBlank L value:V
+ISERR IsErr L value:V
+ISERROR IsError L value:V
+ISEVEN IsEven L number:N
+ISFORMULA IsFormula L reference:R
+ISLOGICAL IsLogical L value:V
+ISNA IsNa L value:V
+ISNONTEXT IsNonText L value:V
+ISNUMBER IsNumber L value:V
+ISO.CEILING IsoCeiling N number:N significance:N?
+ISODD IsOdd L number:N
+ISOWEEKNUM IsoWeekNum N date:N
+ISPMT IsPmt N rate:N period:N periods:N presentValue:N
+ISREF IsRef L value:V
+ISTEXT IsText L value:V
+KURT Kurt N number:N+
+LAMBDA Lambda !
+LARGE Large N array:N k:N
+LCM Lcm N number:N+
+LEFT Left T text:T count:N?
+LEN Len N text:T
+LET Let !
+LN Ln N number:N
+LOG Log N number:N numberBase:N?
+LOG10 Log10 N number:N
+LOGINV LogInv N probability:N mean:N standardDeviation:N
+LOGNORM.DIST LogNormDist N x:N mean:N standardDeviation:N cumulative:L
+LOGNORM.INV LogNormInv N probability:N mean:N standardDeviation:N
+LOGNORMDIST LogNormDistLegacy N x:N mean:N standardDeviation:N
+LOOKUP Lookup A lookupValue:V lookupVector:V resultVector:V?
+LOWER Lower T text:T
+MAKEARRAY MakeArray A rows:N columns:N function:F
+MAP Map !
+MATCH Match N lookupValue:V lookupArray:V matchType:N?
+MAX Max N number:N+
+MAXA MaxA N value:V+
+MAXIFS MaxIfs N maxRange:R [criteriaRange:R,criteria:V]+
+MEDIAN Median N number:N+
+MID Mid T text:T start:N count:N
+MIN Min N number:N+
+MINA MinA N value:V+
+MINIFS MinIfs N minRange:R [criteriaRange:R,criteria:V]+
+MINUTE Minute N time:N
+MIRR Mirr N values:N financeRate:N reinvestRate:N
+MOD Mod N number:N divisor:N
+MODE Mode N number:N+
+MODE.MULT ModeMult A number:N+
+MODE.SNGL ModeSngl N number:N+
+MONTH Month N date:N
+MROUND MRound N number:N multiple:N
+MULTINOMIAL Multinomial N number:N+
+N N N value:V
+NA Na A
+NEGBINOM.DIST NegBinomDist N failures:N successes:N probability:N cumulative:L
+NEGBINOMDIST NegBinomDistLegacy N failures:N successes:N probability:N
+NETWORKDAYS NetworkDays N startDate:N endDate:N holidays:N?
+NETWORKDAYS.INTL NetworkDaysIntl N startDate:N endDate:N weekend:V? holidays:N?
+NOMINAL Nominal N effectiveRate:N periodsPerYear:N
+NORM.DIST NormDist N x:N mean:N standardDeviation:N cumulative:L
+NORM.INV NormInv N probability:N mean:N standardDeviation:N
+NORM.S.DIST NormSDist N z:N cumulative:L
+NORM.S.INV NormSInv N probability:N
+NORMDIST NormDistLegacy N x:N mean:N standardDeviation:N cumulative:L
+NORMINV NormInvLegacy N probability:N mean:N standardDeviation:N
+NORMSDIST NormSDistLegacy N z:N
+NORMSINV NormSInvLegacy N probability:N
+NOT Not L logical:L
+NOW Now N
+NPER NPer N rate:N payment:N presentValue:N futureValue:N? type:N?
+NPV Npv N rate:N value:N+
+NUMBERVALUE NumberValue N text:T decimalSeparator:T? groupSeparator:T?
+OCT2BIN Oct2Bin T number:V places:N?
+OCT2DEC Oct2Dec N number:V
+OCT2HEX Oct2Hex T number:V places:N?
+ODD Odd N number:N
+OFFSET Offset R reference:R rows:N columns:N height:N? width:N?
+OR Or L logical:L+
+PDURATION PDuration N rate:N presentValue:N futureValue:N
+PEARSON Pearson N array1:N array2:N
+PERCENTILE Percentile N array:N k:N
+PERCENTILE.EXC PercentileExc N array:N k:N
+PERCENTILE.INC PercentileInc N array:N k:N
+PERCENTRANK PercentRank N array:N x:N significance:N?
+PERCENTRANK.EXC PercentRankExc N array:N x:N significance:N?
+PERCENTRANK.INC PercentRankInc N array:N x:N significance:N?
+PERMUT Permut N number:N chosen:N
+PERMUTATIONA PermutationA N number:N chosen:N
+PHI Phi N x:N
+PI Pi N
+PIVOTBY PivotBy A rowFields:V columnFields:V values:V function:F fieldHeaders:N? rowTotalDepth:N? rowSortOrder:N? columnTotalDepth:N? columnSortOrder:N? filterArray:V? relativeTo:N?
+PMT Pmt N rate:N periods:N presentValue:N futureValue:N? type:N?
+POISSON PoissonLegacy N x:N mean:N cumulative:L
+POISSON.DIST PoissonDist N x:N mean:N cumulative:L
+POWER Power N number:N power:N
+PPMT PPmt N rate:N period:N periods:N presentValue:N futureValue:N? type:N?
+PRODUCT Product N number:N+
+PROPER Proper T text:T
+PV Pv N rate:N periods:N payment:N futureValue:N? type:N?
+QUARTILE Quartile N array:N quart:N
+QUARTILE.EXC QuartileExc N array:N quart:N
+QUARTILE.INC QuartileInc N array:N quart:N
+QUOTIENT Quotient N numerator:N denominator:N
+RADIANS Radians N angle:N
+RAND Rand N
+RANDARRAY RandArray A rows:N? columns:N? min:N? max:N? wholeNumber:L?
+RANDBETWEEN RandBetween N bottom:N top:N
+RANK RankLegacy N number:N reference:R order:N?
+RANK.AVG RankAvg N number:N reference:R order:N?
+RANK.EQ RankEq N number:N reference:R order:N?
+RATE Rate N periods:N payment:N presentValue:N futureValue:N? type:N? guess:N?
+REDUCE Reduce !
+REGEXEXTRACT RegexExtract A text:T pattern:T returnMode:N? caseSensitivity:N?
+REGEXREPLACE RegexReplace T text:T pattern:T replacement:T occurrence:N? caseSensitivity:N?
+REGEXTEST RegexTest L text:T pattern:T caseSensitivity:N?
+REPLACE Replace T oldText:T start:N count:N newText:T
+REPT Rept T text:T times:N
+RIGHT Right T text:T count:N?
+ROMAN Roman T number:N form:V?
+ROUND Round N number:N digits:N
+ROUNDDOWN RoundDown N number:N digits:N
+ROUNDUP RoundUp N number:N digits:N
+ROW Row N reference:R?
+ROWS Rows N array:V
+RRI Rri N periods:N presentValue:N futureValue:N
+RSQ Rsq N knownYs:N knownXs:N
+SCAN Scan !
+SEARCH Search N findText:T withinText:T startNumber:N?
+SEC Sec N number:N
+SECH Sech N number:N
+SECOND Second N time:N
+SEQUENCE Sequence A rows:N columns:N? start:N? step:N?
+SERIESSUM SeriesSum N x:N n:N m:N coefficients:N
+SIGN Sign N number:N
+SIN Sin N number:N
+SINH Sinh N number:N
+SKEW Skew N number:N+
+SKEW.P SkewP N number:N+
+SLN Sln N cost:N salvage:N life:N
+SLOPE Slope N knownYs:N knownXs:N
+SMALL Small N array:N k:N
+SORT Sort A array:V sortIndex:N? sortOrder:N? byColumn:L?
+SORTBY SortBy !
+SQRT Sqrt N number:N
+SQRTPI SqrtPi N number:N
+STANDARDIZE Standardize N x:N mean:N standardDeviation:N
+STDEV StDev N number:N+
+STDEV.P StDevP N number:N+
+STDEV.S StDevS N number:N+
+STDEVA StDevA N value:V+
+STDEVP StDevPLegacy N number:N+
+STDEVPA StDevPA N value:V+
+STEYX StEyx N knownYs:N knownXs:N
+SUBSTITUTE Substitute T text:T oldText:T newText:T instance:N?
+SUBTOTAL Subtotal N function:N reference:R+
+SUM Sum N number:N+
+SUMIF SumIf N range:R criteria:V sumRange:R?
+SUMIFS SumIfs N sumRange:R [criteriaRange:R,criteria:V]+
+SUMPRODUCT SumProduct N array:N+
+SUMSQ SumSq N number:N+
+SUMX2MY2 SumX2MY2 N arrayX:N arrayY:N
+SUMX2PY2 SumX2PY2 N arrayX:N arrayY:N
+SUMXMY2 SumXMY2 N arrayX:N arrayY:N
+SWITCH Switch !
+SYD Syd N cost:N salvage:N life:N period:N
+T T T value:V
+T.DIST TDist N x:N degreesFreedom:N cumulative:L
+T.DIST.2T TDist2T N x:N degreesFreedom:N
+T.DIST.RT TDistRT N x:N degreesFreedom:N
+T.INV TInv N probability:N degreesFreedom:N
+T.INV.2T TInv2T N probability:N degreesFreedom:N
+T.TEST TTest N array1:N array2:N tails:N type:N
+TAKE Take A array:V rows:N columns:N?
+TAN Tan N number:N
+TANH Tanh N number:N
+TDIST TDistLegacy N x:N degreesFreedom:N tails:N
+TEXT Text T value:V format:T
+TEXTAFTER TextAfter A text:T delimiter:V instance:N? matchMode:N? matchEnd:N? ifNotFound:V?
+TEXTBEFORE TextBefore A text:T delimiter:V instance:N? matchMode:N? matchEnd:N? ifNotFound:V?
+TEXTJOIN TextJoin T delimiter:V ignoreEmpty:L text:V+
+TEXTSPLIT TextSplit A text:T columnDelimiter:V rowDelimiter:V? ignoreEmpty:L? matchMode:N? padWith:V?
+TIME Time N hour:N minute:N second:N
+TIMEVALUE TimeValue N text:T
+TINV TInvLegacy N probability:N degreesFreedom:N
+TOCOL ToCol A array:V ignore:N? scanByColumn:L?
+TODAY Today N
+TOROW ToRow A array:V ignore:N? scanByColumn:L?
+TRANSPOSE Transpose A array:V
+TRIM Trim T text:T
+TRIMMEAN TrimMean N array:N percent:N
+TRUE True L
+TRUNC Trunc N number:N digits:N?
+TTEST TTestLegacy N array1:N array2:N tails:N type:N
+TYPE Type N value:V
+UNICHAR Unichar T number:N
+UNICODE Unicode N text:T
+UNIQUE Unique A array:V byColumn:L? exactlyOnce:L?
+UPPER Upper T text:T
+VALUE Value N text:T
+VALUETOTEXT ValueToText T value:V format:N?
+VAR Var N number:N+
+VAR.P VarP N number:N+
+VAR.S VarS N number:N+
+VARA VarA N value:V+
+VARP VarPLegacy N number:N+
+VARPA VarPA N value:V+
+VDB Vdb N cost:N salvage:N life:N startPeriod:N endPeriod:N factor:N? noSwitch:L?
+VLOOKUP VLookup A lookupValue:V table:V columnIndex:N approximate:L?
+VSTACK VStack A array:V+
+WEEKDAY Weekday N date:N returnType:N?
+WEEKNUM WeekNum N date:N returnType:N?
+WEIBULL WeibullLegacy N x:N alpha:N beta:N cumulative:L
+WEIBULL.DIST WeibullDist N x:N alpha:N beta:N cumulative:L
+WORKDAY Workday N startDate:N days:N holidays:N?
+WORKDAY.INTL WorkdayIntl N startDate:N days:N weekend:V? holidays:N?
+WRAPCOLS WrapCols A vector:V wrapCount:N padWith:V?
+WRAPROWS WrapRows A vector:V wrapCount:N padWith:V?
+XIRR Xirr N values:N dates:N guess:N?
+XLOOKUP XLookup A lookupValue:V lookupArray:V returnArray:V ifNotFound:V? matchMode:N? searchMode:N?
+XMATCH XMatch N lookupValue:V lookupArray:V matchMode:N? searchMode:N?
+XNPV Xnpv N rate:N values:N dates:N
+XOR Xor L logical:L+
+YEAR Year N date:N
+YEARFRAC YearFrac N startDate:N endDate:N basis:N?
+Z.TEST ZTest N array:N x:N sigma:N?
+ZTEST ZTestLegacy N array:N x:N sigma:N?

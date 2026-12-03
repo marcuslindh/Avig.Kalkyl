@@ -28,6 +28,67 @@ public class ErrorArgumentTests
         "=AVERAGE(10,7,9,27,2)",
         "=BASE(15,2,10)",
         "=BETA.DIST(2,8,10,TRUE,1,3)",
+        "=ARRAYTOTEXT({1,2;3,4},1)",
+        "=BYCOL({1,2;3,4},SUM)",
+        "=BYROW({1,2;3,4},SUM)",
+        "=CHOOSECOLS({1,2;3,4},2,1)",
+        "=CHOOSEROWS({1,2;3,4},2)",
+        "=DROP({1,2;3,4},1,1)",
+        "=EXPAND({1,2},2,3,0)",
+        "=FILTER({1;2;3},{TRUE;FALSE;TRUE},0)",
+        "=GROUPBY({\"a\";\"b\";\"a\"},{1;2;3},SUM,0,1,1,{TRUE;TRUE;TRUE},0)",
+        "=HSTACK({1,2},{3})",
+        "=LET(x,2,x*3)",
+        "=MAKEARRAY(2,2,SUM)",
+        "=MAP({1,-2},ABS)",
+        "=PIVOTBY({\"a\";\"b\";\"a\"},{\"x\";\"y\";\"y\"},{1;2;3},SUM,0,1,1,1,1,{TRUE;TRUE;TRUE})",
+        "=RANDARRAY(2,2,1,6,TRUE)",
+        "=REDUCE(0,{1,2,3},SUM)",
+        "=REGEXEXTRACT(\"abc123\",\"\\d+\",0,0)",
+        "=REGEXREPLACE(\"abc\",\"b\",\"x\",0,0)",
+        "=REGEXTEST(\"abc\",\"b\",0)",
+        "=SCAN(0,{1,2,3},SUM)",
+        "=SEQUENCE(2,3,1,1)",
+        "=SORT({3;1;2},1,1,FALSE)",
+        "=SORTBY({\"a\";\"b\"},{2;1},1)",
+        "=TAKE({1,2;3,4},1,1)",
+        "=TOCOL({1,2;3,4},0,FALSE)",
+        "=TOROW({1;2},0,FALSE)",
+        "=UNIQUE({1;1;2},FALSE,FALSE)",
+        "=VSTACK({1,2},{3,4})",
+        "=WRAPCOLS({1,2,3},2,0)",
+        "=WRAPROWS({1,2,3},2,0)",
+        "=BETA.INV(0.685470581,8,10,1,3)",
+        "=BETADIST(2,8,10,1,3)",
+        "=BETAINV(0.685470581,8,10,1,3)",
+        "=BINOM.INV(6,0.5,0.75)",
+        "=CHIDIST(18.307,10)",
+        "=CHIINV(0.050001,10)",
+        "=CHISQ.TEST({58,35;11,25;10,23},{45.35,47.65;17.56,18.44;16.09,16.91})",
+        "=CHITEST({58,35;11,25;10,23},{45.35,47.65;17.56,18.44;16.09,16.91})",
+        "=CRITBINOM(6,0.5,0.75)",
+        "=F.INV.RT(0.01,6,4)",
+        "=F.TEST({6,7,9,15,21},{20,28,31,38,40})",
+        "=FDIST(15.2068649,6,4)",
+        "=FINV(0.01,6,4)",
+        "=FTEST({6,7,9,15,21},{20,28,31,38,40})",
+        "=GAMMA.INV(0.068094,9,2)",
+        "=GAMMADIST(10.00001131,9,2,FALSE)",
+        "=GAMMAINV(0.068094,9,2)",
+        "=HYPGEOM.DIST(1,4,8,20,TRUE)",
+        "=HYPGEOMDIST(1,4,8,20)",
+        "=LOGINV(0.039084,3.5,1.2)",
+        "=LOGNORMDIST(4,3.5,1.2)",
+        "=NEGBINOM.DIST(10,5,0.25,TRUE)",
+        "=NEGBINOMDIST(10,5,0.25)",
+        "=T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1)",
+        "=TDIST(1.959999998,60,2)",
+        "=TEXTSPLIT(\"a,b;c\",\",\",\";\",FALSE,0,\"-\")",
+        "=TINV(0.05464,60)",
+        "=TTEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,3)",
+        "=WEIBULL(105,20,100,TRUE)",
+        "=Z.TEST({3,6,7,8,6,5,4,2,1,9},4,2)",
+        "=ZTEST({3,6,7,8,6,5,4,2,1,9},4)",
         "=BIN2DEC(1100100)",
         "=BIN2HEX(11111011,4)",
         "=BIN2OCT(1001,3)",
@@ -335,19 +396,26 @@ public class ErrorArgumentTests
     [
         "AVERAGEIF", "AVERAGEIFS", "COLUMN", "COUNTBLANK", "COUNTIF", "COUNTIFS", "MAXIFS", "MINIFS", "OFFSET", "SUBTOTAL", "SUMIF", "SUMIFS",
         "AREAS", "FORMULATEXT", "ISFORMULA", "NA", "GETPIVOTDATA",
+        "LAMBDA", "ANCHORARRAY",
         "DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP",
     ];
 
     /// <summary>
     /// Where Excel does not return the error: the IS functions, IFERROR, IFNA, ERROR.TYPE, TYPE and the counts take errors as
     /// values; IF, IFS, CHOOSE, SWITCH and XLOOKUP's if_not_found only evaluate the argument that is used; VALUETOTEXT shows it.
-    /// The weekend of NETWORKDAYS.INTL and WORKDAY.INTL turns an error into #VALUE! and #NUM! (FunctionEdgeTests).
+    /// The weekend of NETWORKDAYS.INTL and WORKDAY.INTL turns an error into #VALUE! and #NUM! (FunctionEdgeTests). TEXTSPLIT
+    /// puts pad_with only in the cells it fills, so an error there is the value of those cells, not the result,
+    /// and so do EXPAND, WRAPROWS and WRAPCOLS, and FILTER with if_empty. Where a function belongs (MAP,
+    /// GROUPBY …), an error is #VALUE!; LET's first argument is a name. LAMBDA, called as LAMBDA(x,x+1)(2),
+    /// does not fit the way the calls are cut into arguments here and is tested in ArrayAndLambdaFunctionTests.
     /// "NAME" is every argument, "NAME:n" only argument n.
     /// </summary>
     private static readonly HashSet<string> TakesErrors =
     [
         "CHOOSE:1", "CHOOSE:2", "CHOOSE:3", "COUNT", "COUNTA", "ERROR.TYPE", "IF", "IFERROR", "IFNA", "IFS", "ISBLANK", "ISERR", "ISERROR", "ISLOGICAL",
         "ISNA", "ISNONTEXT", "ISNUMBER", "ISREF", "ISTEXT", "SWITCH", "TYPE", "VALUETOTEXT", "XLOOKUP:3", "NETWORKDAYS.INTL:2", "WORKDAY.INTL:2",
+        "TEXTSPLIT:5", "FILTER:2", "EXPAND:3", "WRAPROWS:2", "WRAPCOLS:2",
+        "LET:0", "MAP:1", "BYROW:1", "BYCOL:1", "REDUCE:2", "SCAN:2", "MAKEARRAY:2", "GROUPBY:2", "PIVOTBY:3",
     ];
 
     /// <summary>
@@ -361,6 +429,7 @@ public class ErrorArgumentTests
         "IF", "IFERROR", "IFS", "ISERR", "ISERROR", "ISLOGICAL", "ISNA", "ISNONTEXT", "ISTEXT", "N", "SWITCH",
         "AND", "OR", "XOR", "MODE", "MODE.MULT", "MODE.SNGL",
         "HLOOKUP:0", "LOOKUP:0", "MATCH:0", "TEXT:0", "VLOOKUP:0", "XLOOKUP:0", "XLOOKUP:3", "XMATCH:0",
+        "FILTER:2", "EXPAND:3", "WRAPROWS:2", "WRAPCOLS:2",
     ];
 
     public static TheoryData<string, int> ErrorCases()

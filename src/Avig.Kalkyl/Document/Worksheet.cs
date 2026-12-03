@@ -9,6 +9,10 @@ namespace Avig.Kalkyl;
 public sealed class Worksheet
 {
     private readonly RowTable rows = new();
+
+    private readonly Dictionary<(int Row, int Column), (int LastRow, int LastColumn)> spills = [];
+
+    private readonly HashSet<(int Row, int Column)> arrayFormulas = [];
     private readonly SheetExtras extras = new();
     private List<ColumnRange> columns;
     private int frozenRows;
@@ -39,11 +43,34 @@ public sealed class Worksheet
     /// <summary>The workbook the sheet belongs to.</summary>
     public Workbook Workbook { get; }
 
-    /// <summary>The name on the tab.</summary>
-    public string Name { get; }
+    /// <summary>The name on the tab. Change it with <see cref="Rename"/>.</summary>
+    public string Name { get; internal set; }
 
     /// <summary>The position among the worksheets, 0-based.</summary>
-    public int Index { get; }
+    public int Index { get; internal set; }
+
+    /// <summary>
+    /// Gives the sheet a new name, as renaming the tab in Excel does: the formulas and defined
+    /// names that refer to the sheet, in every sheet, get the new name, and so do the charts and
+    /// pivot caches of the opened file. A name in text, as in INDIRECT("Data!A1"), stays.
+    /// </summary>
+    /// <param name="name">The new name; the same rules as <see cref="Workbook.AddSheet"/>.</param>
+    /// <returns>Success, Invalid for a name Excel would refuse, or Conflict when another sheet has it.</returns>
+    public Result Rename(string name)
+    {
+        return Workbook.RenameSheet(this, name);
+    }
+
+    /// <summary>Puts a new formula text into a formula cell, keeping its value, style and kind (for a sheet that is renamed or removed).</summary>
+    internal void ReplaceFormula(int row, int column, string formula)
+    {
+        if (rows.TryGetValue(row, out RowEntry? entry) == false || entry.Cells.TryGetValue(column, out CellEntry? cell) == false || cell.Cell.Formula is null)
+        {
+            return;
+        }
+
+        entry.Cells[column] = new CellEntry(Cell.Create(cell.Cell.Value, formula, cell.Cell.Style, cell.Cell.Dynamic), null, cell.StyleIndex, cell.StyleFromFile);
+    }
 
     /// <summary>Whether the tab is shown.</summary>
     public SheetVisibility Visibility
@@ -246,6 +273,8 @@ public sealed class Worksheet
     {
         Check(row, column);
 
+        ForgetFormula(row, column);
+
         if (rows.TryGetValue(row, out RowEntry? entry) == true && entry.Cells.Remove(column) == true)
         {
             if (column + 1 >= columnCount)
@@ -255,6 +284,13 @@ public sealed class Worksheet
 
             Workbook.MarkChanged(this, row, column);
         }
+    }
+
+    /// <summary>A cell that no longer holds its formula takes its spilled array with it.</summary>
+    private void ForgetFormula(int row, int column)
+    {
+        ClearSpill(row, column);
+        arrayFormulas.Remove((row, column));
     }
 
     /// <summary>Sets the width of a column, in characters of the default font.</summary>
@@ -741,7 +777,170 @@ public sealed class Worksheet
             return;
         }
 
-        entry.Cells[column] = new CellEntry(Cell.Create(value, cell.Cell.Formula, cell.Cell.Style), null, cell.StyleIndex, cell.StyleFromFile);
+        entry.Cells[column] = new CellEntry(Cell.Create(value, cell.Cell.Formula, cell.Cell.Style, cell.Cell.Dynamic, cell.Cell.Shared), null, cell.StyleIndex, cell.StyleFromFile);
+    }
+
+    /// <summary>The dynamic arrays that spill: the anchor (the formula's cell) and the last cell of the range.</summary>
+    internal IReadOnlyDictionary<(int Row, int Column), (int LastRow, int LastColumn)> Spills => spills;
+
+    /// <summary>
+    /// Whether the formula in a cell is written as a dynamic array formula: it spills, or it
+    /// works on arrays though its result is one value (SUM(A1:A5*B1:B5)), which Excel would
+    /// otherwise read as an older formula and intersect.
+    /// </summary>
+    internal bool IsArrayFormula(int row, int column)
+    {
+        return spills.ContainsKey((row, column)) == true || arrayFormulas.Contains((row, column)) == true;
+    }
+
+    /// <summary>Whether any formula of the sheet is written as a dynamic array formula.</summary>
+    internal bool HasArrayFormulas => spills.Count > 0 || arrayFormulas.Count > 0;
+
+    internal void SetArrayFormula(int row, int column, bool isArray)
+    {
+        if (isArray == true)
+        {
+            arrayFormulas.Add((row, column));
+        }
+        else
+        {
+            arrayFormulas.Remove((row, column));
+        }
+    }
+
+    /// <summary>
+    /// Whether an array from the anchor to the last cell can spill: inside the sheet, and every
+    /// cell but the anchor empty or already this anchor's. A cell with only formatting is empty.
+    /// </summary>
+    internal bool CanSpill(int row, int column, int lastRow, int lastColumn)
+    {
+        if (lastRow >= CellAddress.MaxRows || lastColumn >= CellAddress.MaxColumns)
+        {
+            return false;
+        }
+
+        foreach ((int rowIndex, RowEntry entry) in rows.Between(row, lastRow))
+        {
+            foreach ((int columnIndex, CellEntry cell) in entry.Cells.Between(column, lastColumn))
+            {
+                if ((rowIndex == row && columnIndex == column) || cell.SpillAnchor == (row, column))
+                {
+                    continue;
+                }
+
+                if (cell.Cell.Value.IsEmpty == false || cell.Cell.Formula is not null)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Writes the values of a spilled array into the cells after the anchor, which keep their own
+    /// formatting. A cell that already holds the same value of the same anchor is left as it is,
+    /// so that an unchanged array is written back as it was read.
+    /// </summary>
+    internal void Spill(int row, int column, CellValue[,] values)
+    {
+        int lastRow = row + values.GetLength(0) - 1;
+        int lastColumn = column + values.GetLength(1) - 1;
+
+        if (spills.TryGetValue((row, column), out (int LastRow, int LastColumn) old) == true && old != (lastRow, lastColumn))
+        {
+            ClearSpill(row, column);
+        }
+
+        for (int rowIndex = row; rowIndex <= lastRow; rowIndex++)
+        {
+            for (int columnIndex = column; columnIndex <= lastColumn; columnIndex++)
+            {
+                if (rowIndex == row && columnIndex == column)
+                {
+                    continue;
+                }
+
+                CellValue value = values[rowIndex - row, columnIndex - column];
+                CellEntry? existing = null;
+
+                if (rows.TryGetValue(rowIndex, out RowEntry? rowEntry) == true)
+                {
+                    rowEntry.Cells.TryGetValue(columnIndex, out existing);
+                }
+
+                if (existing is not null && existing.SpillAnchor == (row, column) && existing.Cell.Value.Equals(value) == true)
+                {
+                    continue;
+                }
+
+                Style style = Style.Default;
+                int styleIndex = 0;
+                bool styleFromFile = false;
+
+                if (existing is not null)
+                {
+                    style = existing.Cell.Style;
+                    styleIndex = existing.StyleIndex;
+                    styleFromFile = existing.StyleFromFile;
+                }
+
+                GetRow(rowIndex).Cells[columnIndex] = new CellEntry(Cell.Create(value, null, style), null, styleIndex, styleFromFile) { SpillAnchor = (row, column) };
+
+                CellAdded(columnIndex);
+            }
+        }
+
+        spills[(row, column)] = (lastRow, lastColumn);
+    }
+
+    /// <summary>Takes a spilled array out of its cells (they keep their formatting) when the formula no longer spills.</summary>
+    internal void ClearSpill(int row, int column)
+    {
+        if (spills.Remove((row, column), out (int LastRow, int LastColumn) end) == false)
+        {
+            return;
+        }
+
+        foreach ((int rowIndex, RowEntry entry) in rows.Between(row, end.LastRow).ToList())
+        {
+            foreach ((int columnIndex, CellEntry cell) in entry.Cells.Between(column, end.LastColumn).ToList())
+            {
+                if (cell.SpillAnchor != (row, column))
+                {
+                    continue;
+                }
+
+                if (cell.Cell.Style.IsDefault == true)
+                {
+                    entry.Cells.Remove(columnIndex);
+                }
+                else
+                {
+                    entry.Cells[columnIndex] = new CellEntry(Cell.Create(CellValue.Empty, null, cell.Cell.Style), null, cell.StyleIndex, cell.StyleFromFile);
+                }
+            }
+        }
+
+        columnCount = -1;
+    }
+
+    /// <summary>Registers a spill read from a file: the cells of the range after the anchor are its values.</summary>
+    internal void LoadSpill(int row, int column, int lastRow, int lastColumn)
+    {
+        foreach ((int rowIndex, RowEntry entry) in rows.Between(row, lastRow))
+        {
+            foreach ((int columnIndex, CellEntry cell) in entry.Cells.Between(column, lastColumn).ToList())
+            {
+                if ((rowIndex != row || columnIndex != column) && cell.Cell.Formula is null)
+                {
+                    entry.Cells[columnIndex] = cell with { SpillAnchor = (row, column) };
+                }
+            }
+        }
+
+        spills[(row, column)] = (lastRow, lastColumn);
     }
 
     /// <summary>
@@ -750,13 +949,19 @@ public sealed class Worksheet
     /// </summary>
     internal void ReplaceExternalFormulas()
     {
+        ReplaceFormulas(ActiveContentRules.HasExternalReference);
+    }
+
+    /// <summary>Replaces every formula that matches by the value it last had, keeping the cell's style.</summary>
+    internal void ReplaceFormulas(Func<string, bool> matches)
+    {
         List<(RowEntry Row, int RowIndex, int Column, CellEntry Entry)> found = [];
 
         foreach ((int rowIndex, RowEntry row) in rows)
         {
             foreach ((int column, CellEntry cell) in row.Cells)
             {
-                if (cell.Cell.Formula is string formula && ActiveContentRules.HasExternalReference(formula) == true)
+                if (cell.Cell.Formula is string formula && matches(formula) == true)
                 {
                     found.Add((row, rowIndex, column, cell));
                 }
@@ -779,10 +984,12 @@ public sealed class Worksheet
             existing.Cells.TryGetValue(column, out old);
         }
 
-        if (old is not null && old.Cell.Equals(value) == true)
+        if (old is not null && old.Cell.Equals(value) == true && old.SpillAnchor is null)
         {
             return;
         }
+
+        ForgetFormula(row, column);
 
         if (value.IsEmpty == true)
         {
@@ -848,7 +1055,11 @@ public sealed class Worksheet
 /// A cell in the document model. <see cref="RawXml"/> is the cell's &lt;c&gt; element exactly as it
 /// was in the file, kept while the cell is unchanged so that it is written back byte for byte.
 /// </summary>
-internal sealed record CellEntry(Cell Cell, string? RawXml, int StyleIndex, bool StyleFromFile);
+internal sealed record CellEntry(Cell Cell, string? RawXml, int StyleIndex, bool StyleFromFile)
+{
+    /// <summary>For a cell a dynamic array spilled into: the anchor, the cell with the formula.</summary>
+    public (int Row, int Column)? SpillAnchor { get; init; }
+}
 
 /// <summary>A row: its cells, and the row's own attributes from the file (height, hidden, style ...).</summary>
 internal sealed record RowEntry(CellRow Cells)

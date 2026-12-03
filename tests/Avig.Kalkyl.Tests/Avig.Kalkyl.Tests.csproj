@@ -33,5 +33,9 @@
          (for the tests that run the generator on code that should produce diagnostics). -->
     <ProjectReference Include="..\..\src\Avig.Kalkyl.Generators\Avig.Kalkyl.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The generator of the Fx methods: FxTests checks that Fx.Functions.g.cs is what the table gives. -->
+    <Compile Include="..\..\tools\Avig.Kalkyl.FxGen\FxGenerator.cs" Link="FxGenerator.cs" />
+  </ItemGroup>
 
 </Project>

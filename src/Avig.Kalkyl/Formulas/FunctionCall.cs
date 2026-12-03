@@ -14,12 +14,59 @@ internal sealed class FunctionCall
     private readonly IReadOnlyList<Node> arguments;
     private readonly Value?[] evaluated;
 
-    public FunctionCall(Evaluator evaluator, EvaluationContext context, IReadOnlyList<Node> arguments)
+    /// <summary>The values a lifted call takes in place of some arguments: one item of each array.</summary>
+    private readonly Dictionary<int, Value>? items;
+
+    private List<int>? lifted;
+
+    public FunctionCall(Evaluator evaluator, EvaluationContext context, IReadOnlyList<Node> arguments, string function = "")
     {
         Evaluator = evaluator;
         Context = context;
         this.arguments = arguments;
         evaluated = new Value?[arguments.Count];
+        Function = function;
+    }
+
+    /// <summary>The name of the function called, which decides what a 3D reference argument gives.</summary>
+    public string Function { get; } = string.Empty;
+
+    /// <summary>
+    /// One item of a lifted call: the arguments in <paramref name="items"/> are single items of
+    /// the arrays the call was lifted over; the others are shared with the whole call, so an
+    /// argument is still evaluated once.
+    /// </summary>
+    private FunctionCall(FunctionCall whole, Dictionary<int, Value> items)
+    {
+        Evaluator = whole.Evaluator;
+        Context = whole.Context;
+        arguments = whole.arguments;
+        evaluated = whole.evaluated;
+        this.items = items;
+        Function = whole.Function;
+    }
+
+    /// <summary>
+    /// The arguments the function asked for as a single value but got an array or a range of more
+    /// than one cell, in a formula that lifts (see <see cref="Evaluator.Lifting"/>). Empty when the
+    /// call needs no lifting.
+    /// </summary>
+    public IReadOnlyList<int> Lifted => (IReadOnlyList<int>?)lifted ?? [];
+
+    /// <summary>The call for one item of the arrays it is lifted over.</summary>
+    public FunctionCall ForItems(Dictionary<int, Value> values)
+    {
+        // A call that is itself one item keeps its items: lifting a second argument inside it
+        // must not give the first one back whole, which lifted it again without end.
+        if (items is not null)
+        {
+            foreach ((int index, Value item) in items)
+            {
+                values.TryAdd(index, item);
+            }
+        }
+
+        return new FunctionCall(this, values);
     }
 
     public Evaluator Evaluator { get; }
@@ -48,7 +95,18 @@ internal sealed class FunctionCall
             return Value.Blank;
         }
 
+        if (items is not null && items.TryGetValue(index, out Value item) == true)
+        {
+            return item;
+        }
+
         Value? cached = evaluated[index];
+
+        if (cached is null && Evaluator.IsThreeD(arguments[index]) == true)
+        {
+            cached = Evaluator.ThreeD(arguments[index], Function, Context);
+            evaluated[index] = cached;
+        }
 
         if (cached is null)
         {
@@ -59,8 +117,67 @@ internal sealed class FunctionCall
         return cached.Value;
     }
 
+    /// <summary>The argument as written, for the functions that bind names (LET, LAMBDA).</summary>
+    public Node Argument(int index)
+    {
+        return arguments[index];
+    }
+
+    /// <summary>The argument evaluated in another context, with more local names; not cached.</summary>
+    public Value EvaluateIn(int index, EvaluationContext context)
+    {
+        return Evaluator.Evaluate(arguments[index], context);
+    }
+
+    /// <summary>Calls a function value with the given arguments (see <see cref="Evaluator.Invoke"/>).</summary>
+    public Value Invoke(LambdaValue function, params Value[] values)
+    {
+        return Evaluator.Invoke(function, values, Context);
+    }
+
+    /// <summary>The argument as a function: a LAMBDA or a function name. #VALUE! when it is something else, an error too (Excel 365).</summary>
+    public bool TryFunction(int index, out LambdaValue function, out Value error)
+    {
+        Value raw = Raw(index);
+        function = null!;
+        error = Value.Blank;
+
+        if (raw.Kind != ValueKind.Lambda)
+        {
+            error = Value.ValueError;
+
+            return false;
+        }
+
+        function = raw.Lambda!;
+
+        return true;
+    }
+
     /// <summary>The argument as a single value (see <see cref="Evaluator.Dereference"/>).</summary>
     public Value Scalar(int index)
+    {
+        Value raw = Raw(index);
+
+        // Excel 365 calls the function once for each item instead of intersecting.
+        if (Evaluator.Lifting == true && Evaluator.IsWide(raw) == true)
+        {
+            lifted ??= [];
+
+            if (lifted.Contains(index) == false)
+            {
+                lifted.Add(index);
+            }
+        }
+
+        return Evaluator.Dereference(raw, Context);
+    }
+
+    /// <summary>
+    /// The argument as a single value without lifting: a range gives the cell in the formula's row
+    /// or column, an array its first item. For N and T, which Excel does not lift.
+    /// </summary>
+    public Value First(int index)
     {
         return Evaluator.Dereference(Raw(index), Context);
     }

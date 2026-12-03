@@ -652,6 +652,33 @@ await book.RecalculateAsync();
 Result saved = await book.SaveAsync("budget.xlsx");    // saving over the opened file is fine
 ```
 
+A sheet can be renamed and removed as in Excel. The formulas and defined names that refer to it
+follow, in every sheet, and so do the chart series and pivot caches of an opened file; a removed
+sheet's references become `#REF!`, and what only it used (drawings, comments, tables) is left out
+of the saved file. The formulas of conditional formats and data validations follow too; links to
+a cell on the sheet (`Hyperlink.ToCell`) keep the old name, as they do in Excel.
+
+<!-- example: sheets-rename -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Budget").IsSuccess(out Worksheet? sheet) == false)
+{
+    return;
+}
+
+if (book.AddSheet("Notes").IsSuccess(out Worksheet? notes) == true)
+{
+    notes["A1"] = Cell.FromFormula("Budget!B2*2");
+}
+
+Result renamed = sheet.Rename("Budget 2027");        // Conflict when another sheet has the name
+Console.WriteLine(notes?["A1"].Formula);              // 'Budget 2027'!B2*2, as Excel renames it
+
+Result removed = book.RemoveSheet("Notes");           // Invalid for the last sheet, or one with a pivot table
+await book.SaveAsync("budget.xlsx");                  // formulas on a removed sheet become #REF!
+```
+
 ## 13. Open from and save to a stream
 
 <!-- example: document-streams -->
@@ -706,13 +733,104 @@ Console.WriteLine($"Dates count from 1904: {book.Uses1904Dates}");
 ```
 
 The engine follows Excel's conversions, comparison rules, error propagation, implicit
-intersection, array arithmetic (`SUMPRODUCT((A1:A9>0)*B1:B9)`), defined names, shared formulas
-and the 1900 and 1904 date systems. Not supported: dynamic-array spilling (an array result shows
-its first value), structured table references (`Table1[Column]` gives `#REF!`), R1C1 references
-in INDIRECT, and external workbooks. Text that a formula reads as a number or a date
+intersection, array arithmetic (`SUMPRODUCT((A1:A9>0)*B1:B9)`), defined names, shared formulas,
+structured references to the tables of an opened file (`Sales[Amount]`, `Sales[[#This Row],[Qty]]`,
+`[@Qty]`), 3D references (`SUM(Jan:Mar!B2)` in the functions Excel takes them in: SUM, AVERAGE,
+COUNT, MAX, MIN and the like) and the 1900 and 1904 date systems. Not supported: R1C1
+references in INDIRECT, and external workbooks. Text that a formula reads as a number or a date
 (`"1,5"*2`, `YEAR("3/2/2013")`) is read in `Workbook.Culture`, the machine's unless you set it;
 set it to the culture the workbook was made in to get the results its author saw. ISO dates
 (`2026-02-01`) are read in every culture, and TEXT, DOLLAR and FIXED are not affected by it.
+
+A formula set with `Cell.FromFormula` is a dynamic array formula, as a formula typed in Excel 365
+is: an array result spills into the cells below and to the right, `A1#` is the range it spilled
+into, and a cell in the way makes it `#SPILL!`. A function that takes one value and is given a
+range or an array is calculated for each item, as in Excel 365: `SUMIFS(B:B,A:A,D1#)` spills one
+sum for each value in D1#, and `IF(A1:A9>0,"yes","no")` one answer for each row. A formula read
+from a file spills when the file marks it as a dynamic array; an older formula shows one value
+(the range is intersected with its row, as Excel does). The functions of Excel 365 are
+there: FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, VSTACK, HSTACK, TAKE, DROP,
+CHOOSECOLS, CHOOSEROWS, TOCOL, TOROW, WRAPROWS, WRAPCOLS, EXPAND, TEXTSPLIT, LET, LAMBDA (also
+in a defined name), MAP, REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY, GROUPBY, PIVOTBY, REGEXTEST,
+REGEXEXTRACT, REGEXREPLACE and ARRAYTOTEXT. GROUPBY and PIVOTBY write their labels in English
+("Total"), where Excel writes them in its own language. Formulas are saved with the prefixes
+Excel needs (`_xlfn.`, `_xlpm.`), and arrays with the marks it uses.
+
+<!-- example: dynamic-arrays -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sheet) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+string[] regions = ["East", "West", "East", "North"];
+
+for (int row = 0; row < regions.Length; row++)
+{
+    sheet[row, 0] = regions[row];
+    sheet[row, 1] = (row + 1) * 10;
+}
+
+sheet["D1"] = Cell.FromFormula("SORT(UNIQUE(A1:A4))");              // spills into D1:D3
+sheet["E1"] = Cell.FromFormula("SUMIFS(B1:B4,A1:A4,D1#)");   // one sum for each region in D1#: E1:E3
+sheet["G1"] = Cell.FromFormula("GROUPBY(A1:A4,B1:B4,SUM)");         // a grouped table with a total row
+sheet["J1"] = Cell.FromFormula("LET(rate,1.25,total,SUM(B1:B4),total*rate)");
+sheet["J2"] = Cell.FromFormula("MAP(B1:B2,LAMBDA(v,v*2))");         // J2:J3
+sheet["L1"] = Cell.FromFormula("SEQUENCE(3)");
+sheet["L2"] = "in the way";                                         // L1 is #SPILL! while this is here
+
+await book.RecalculateAsync();
+Console.WriteLine($"{sheet["D2"].Value} {sheet["E2"].Value} {sheet["H4"].Value} {sheet["L1"].Value}");   // North 40 100 #SPILL!
+await book.SaveAsync("sales.xlsx");   // saved as Excel 365 saves dynamic arrays
+```
+
+A formula can also be built in C#, so that the compiler checks it. Every function the engine
+calculates is a method on `Fx`, with Excel's arguments: a misspelled function, a missing argument,
+or text where Excel wants a number (`Fx.Round("x", 0)`) does not compile. `Fx.Ref` writes a
+reference, `On(sheet)` puts it on another sheet with the name quoted as Excel needs, and
+`Absolute()` and `Spill()` give `$B$2` and `A1#`. The operators are Excel's (`+ - * /`, comparisons,
+`&` for text), and a LAMBDA or LET takes a C# lambda. The result is a formula's text, so
+`Cell.FromFormula(string)` is still there for formulas written by hand, and the two mix.
+
+<!-- example: fx -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Sales 2026").IsFailure(out string? error, out _, out Worksheet? sales) == true
+    || book.AddSheet("Summary").IsFailure(out error, out _, out Worksheet? summary) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+string[] regions = ["East", "West", "East", "North"];
+
+for (int row = 0; row < regions.Length; row++)
+{
+    sales[row, 0] = regions[row];
+    sales[row, 1] = (row + 1) * 10;
+}
+
+FxReference region = Fx.Ref(sales, "A1:A4");                        // 'Sales 2026'!A1:A4, quoted for you
+FxReference amount = Fx.Ref(sales, "B1:B4");
+
+summary["A1"] = Fx.Sort(Fx.Unique(region));                          // SORT(UNIQUE('Sales 2026'!A1:A4))
+summary["B1"] = Fx.SumIfs(amount, region, Fx.Ref("A1").Spill());     // SUMIFS(…,A1#): one sum per region
+summary["C1"] = Fx.If(Fx.Ref("B1") > 30, "high", "low");
+summary["D1"] = Fx.Round(Fx.Sum(amount) * 1.25, 0);
+summary["E1"] = Fx.Let(Fx.Sum(amount), total => total / Fx.Count(amount));
+summary["F1"] = Fx.Map(amount, value => value * 2);                  // MAP(…,LAMBDA(x_1,x_1*2))
+// Fx.Round("x", 0), Fx.If(1, "a", "b") and Fx.Vlookup(…) do not compile
+
+await book.RecalculateAsync();
+Console.WriteLine($"{summary["A2"].Value} {summary["B2"].Value} {summary["D1"].Value}");   // North 40 125
+Console.WriteLine(summary["B1"].Formula);                            // SUMIFS('Sales 2026'!B1:B4,'Sales 2026'!A1:A4,A1#)
+```
 
 ## 15. Charts
 
@@ -923,7 +1041,7 @@ if (book.ActiveContent != ActiveContent.None)
         Console.WriteLine($"{link.Kind}: {link.Target}");   // externalLinkPath: file:///\fileserver\share\other.xlsx, ddeLink: cmd|/c calc
     }
 
-    Result removed = book.RemoveActiveContent();   // Invalid for a pivot table or data model fed by a connection
+    Result removed = book.RemoveActiveContent();   // Invalid for a slicer on a pivot table fed by a connection
 
     if (removed.IsFailure(out string? error, out _) == true)
     {
@@ -937,9 +1055,12 @@ await book.SaveAsync("clean.xlsx");   // no macro sheet, no links; the linked ce
 ```
 
 `XlsxReader.GetActiveContentAsync` and `GetExternalReferencesAsync` give the same answers
-without loading the sheets. `RemoveActiveContent` returns `Invalid`, and changes nothing, when
-taking something out would break the workbook: a pivot table or a data model (Power Pivot) that
-gets its data from a connection, or a chart drawn from another workbook.
+without loading the sheets. A pivot table on a connection, and a data model (Power Pivot), go
+with their connections: the pivot table's cells keep the values it showed, and the cube
+functions (CUBEVALUE …) keep their last values. A chart drawn from another workbook keeps the
+values Excel cached for it, as fixed values. `RemoveActiveContent` returns `Invalid`, and changes
+nothing, when taking something out would break the workbook: a slicer or a timeline on a pivot
+table fed by a connection, or an external reference in a part it does not clean.
 
 ## 20. Shapes, groups and dashboards
 
@@ -1265,7 +1386,8 @@ the Values field on rows, and timelines are not supported; files that have them 
 | `CellValue`, `CellKind` | A value: `Text`, `Number`, `Bool`, `Date`, `Error` or `Empty`, with `TryGet…`. | 8 |
 | `Cell`, `Style`, `HorizontalAlignment`, `VerticalAlignment` | A value with a formula and a style. `Style` has `Bold`, `Italic`, `Underline`, `FontColor`, `FontSize`, `FontName`, `Background`, `NumberFormat`, `Horizontal` (`General`, `Left`, `Center`, `Right`, `Justify`), `Vertical` (`Bottom`, `Center`, `Top`) and `WrapText`. | 9 |
 | `CellAddress`, `CellRange` | A cell and a block of cells, 0-based, with Excel's notation in `Parse` and `ToString`. | 10 |
-| `Workbook`, `Worksheet` | The document model: `Create`, `OpenAsync`, `AddSheet`, `Sheet`, `Sheets`, `SaveAsync`; per sheet `sheet[row, column]`, `sheet["C2"]`, `SetValue`, `SetFormula`, `Clear`, `Rows`, `RowCount`, `ColumnCount`, widths, panes, `View`, `AutoFilter` and `Visibility`, and the same `Add…` methods as `SheetWriter`. | 11–13, 22 |
+| `Workbook`, `Worksheet` | The document model: `Create`, `OpenAsync`, `AddSheet`, `RemoveSheet`, `Sheet`, `Sheets`, `SaveAsync`; per sheet `Rename`, `sheet[row, column]`, `sheet["C2"]`, `SetValue`, `SetFormula`, `Clear`, `Rows`, `RowCount`, `ColumnCount`, widths, panes, `View`, `AutoFilter` and `Visibility`, and the same `Add…` methods as `SheetWriter`. | 11–13, 22 |
+| `Fx`, `FxValue`, `FxNumber`, `FxText`, `FxLogical`, `FxReference`, `FxAny`, `FxLambda` | Formulas built in C#: a method for each of the 409 functions (`Fx.Sum`, `Fx.SumIfs`, `Fx.XLookup` …), `Fx.Ref("B2:B9")` with `On`, `Absolute`, `Spill`, Excel's operators, `Fx.Lambda` and `Fx.Let` with C# lambdas, `FxLambda.Sum` for GROUPBY; `Cell.FromFormula(FxValue)`, `Workbook.Evaluate(FxValue)`, `ConditionalFormat.WhenFormula(FxLogical, …)`. | 14 |
 | `RecalculationScope`, `RecalculationReport` | `RecalculateAsync(Changed or All)` and what it found; `Workbook.Evaluate`, `Culture`, `Uses1904Dates`, `Limits`. | 14 |
 | `Chart`, `ChartSeries`, `ChartType`, `LegendPosition` | `AddChart` on both writers, over cells or at `DrawingBounds`. Per chart `Title`, `Stacked`, axis titles, `Legend` (`None`, `Right`, `Bottom`, `Top`, `Left`), `HoleSize`, `FirstSliceAngle`, `GapWidth`, `Overlap`, `VaryColors`, `RoundedCorners`, `Background`, `PlotBackground`, `Border`, fonts and axes; per series `Type` (combination charts), `SecondaryAxis`, `Fill`, `Outline`, `Shadow`, `PointColors`, `Smooth`, `Marker`, `MarkerSize` and `DataLabels`. | 15, 21 |
 | `ChartAxis`, `DataLabels`, `DataLabelPosition`, `MarkerStyle` (Avig.OpenXml.Drawing) | Chart styling: axes (`Visible`, `Gridlines`, `Minimum`, `Maximum`, `MajorUnit`, `NumberFormat`, `Font`), labels (`ShowValue`, `ShowPercent`, `ShowCategory`, `ShowSeriesName`, `Position`, `NumberFormat`, `Font`), markers (`None`, `Circle`, `Square`, `Diamond`, `Triangle`, `X`, `Star`, `Dash`, `Dot`, `Plus`). | 21 |

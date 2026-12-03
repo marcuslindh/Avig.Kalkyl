@@ -54,6 +54,74 @@ internal static class StatisticalFunctionsDistributions
         table.Add("CHISQ.INV.RT", 2, 2, call => ChiSquareInverse(call, true));
         table.Add("F.DIST", 4, 4, FDistribution);
         table.Add("F.DIST.RT", 3, 3, FRightTail);
+
+        // The names of Excel 2007 and earlier, which files still use.
+        table.Add("BETADIST", 3, 5, LegacyBetaDistribution);
+        table.Add("CHIDIST", 2, 2, ChiSquareRightTail);
+        table.Add("CHIINV", 2, 2, call => ChiSquareInverse(call, true));
+        table.Add("FDIST", 3, 3, FRightTail);
+        table.Add("GAMMADIST", 4, 4, GammaDistribution);
+        table.Add("LOGINV", 3, 3, LognormalInverse);
+        table.Add("LOGNORMDIST", 3, 3, LegacyLognormalDistribution);
+        table.Add("TDIST", 3, 3, LegacyTDistribution);
+        table.Add("TINV", 2, 2, TInverseTwoTailed);
+        table.Add("WEIBULL", 4, 4, WeibullDistribution);
+    }
+
+    /// <summary>BETADIST(x, alpha, beta, [A], [B]): BETA.DIST cumulative, which this older name always is.</summary>
+    private static Value LegacyBetaDistribution(FunctionCall call)
+    {
+        if (call.TryNumber(0, out double number, out Value error) == false
+            || call.TryNumber(1, out double alpha, out error) == false
+            || call.TryNumber(2, out double beta, out error) == false
+            || call.TryNumber(3, 0, out double lower, out error) == false
+            || call.TryNumber(4, 1, out double upper, out error) == false)
+        {
+            return error;
+        }
+
+        if (alpha <= 0 || beta <= 0 || lower >= upper || number < lower || number > upper)
+        {
+            return Value.Num;
+        }
+
+        return Value.FromNumber(Special.BetaRegularized(alpha, beta, (number - lower) / (upper - lower)));
+    }
+
+    /// <summary>LOGNORMDIST(x, mean, sd): LOGNORM.DIST cumulative.</summary>
+    private static Value LegacyLognormalDistribution(FunctionCall call)
+    {
+        if (call.TryNumber(0, out double number, out Value error) == false
+            || call.TryNumber(1, out double mean, out error) == false
+            || call.TryNumber(2, out double deviation, out error) == false)
+        {
+            return error;
+        }
+
+        if (number <= 0 || deviation <= 0)
+        {
+            return Value.Num;
+        }
+
+        return Value.FromNumber(Special.NormalCdf((Math.Log(number) - mean) / deviation));
+    }
+
+    /// <summary>TDIST(x, df, tails): the right tail (tails 1) or both tails (tails 2) of x ≥ 0.</summary>
+    private static Value LegacyTDistribution(FunctionCall call)
+    {
+        if (TryValueAndFreedom(call, out double number, out double freedom, out Value error) == false || call.TryNumber(2, out double tailValue, out error) == false)
+        {
+            return error;
+        }
+
+        double tails = Math.Truncate(tailValue);
+
+        if (number < 0 || tails is not (1 or 2))
+        {
+            return Value.Num;
+        }
+
+        return Value.FromNumber(tails * TUpperTail(number, freedom));
     }
 
     private static double Gauss(double value)

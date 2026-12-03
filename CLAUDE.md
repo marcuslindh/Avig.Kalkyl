@@ -74,9 +74,12 @@ vara verifierat genom sabotage (tabellen i README:n).
   `ActiveContentRules`; enumvärdena delas med Avig.Ord. `RemoveActiveContent` går via
   `ActiveContentRemoval`: relationerna till aktivt innehåll markeras, de delar som fortfarande går
   att nå från roten behålls (allt annat följer inte med), och kvarvarande delar som pekade på
-  något borttaget städas när de kopieras. Det som inte går att ta bort utan att arbetsboken går
-  sönder (pivottabell eller datamodell på en anslutning, diagram från en annan arbetsbok) ger
-  `Invalid` direkt i `RemoveActiveContent`. Bladlistan skrivs via `SheetList`, som behåller
+  något borttaget städas när de kopieras. Pivottabeller på en anslutning och datamodellen följer
+  med anslutningarna (cellerna behåller sina värden, CUBE-formler sina sista värden, `x15:dataModel`
+  och `_xlcn.`-namnen tas bort); diagram från en annan arbetsbok får sina cachade värden som
+  `numLit`/`strLit` (`ChartLiterals`). Det som ändå inte går (ett utsnitt eller en tidslinje på en
+  pivottabell på en anslutning) ger `Invalid` direkt i `RemoveActiveContent`. Samma åtkomstanalys
+  tar bort ett blad som `Workbook.RemoveSheet` har tagit bort (`WithoutWorkbookRelationships`). Bladlistan skrivs via `SheetList`, som behåller
   diagram-, makro- och dialogblad på sina platser så att `localSheetId` och `activeTab` stämmer.
   Testerna finns i `ActiveContentTests.cs` och `StrictZipTests.cs`; filerna byggs av
   `ActiveWorkbook`, som också ExcelCheck-fil 13 använder. En rensad fil ska öppnas i Excel utan
@@ -139,6 +142,35 @@ vara verifierat genom sabotage (tabellen i README:n).
   Facit är Excel 365 via COM: testerna i `PivotTests.cs` jämför med det Excel sparade för samma
   data, och ExcelCheck-fil 17–18 är instrumentpanelen. `RefreshPivotTablesOnOpen` sätter
   `refreshOnLoad` på filens egna cachedefinitioner när de kopieras. Strict OOXML får inga pivottabeller.
+
+- **Dynamiska matriser.** `Cell.Dynamic` skiljer en dynamisk formel (från `Cell.FromFormula`, eller
+  med `cm` som pekar på XLDAPR i metadata.xml, `DynamicArrayMetadata`) från en äldre. Omräkningen
+  spiller en matris in i "spökceller" (`CellEntry.SpillAnchor`, `Worksheet.Spills`), ger `#SPILL!`
+  när något är i vägen och räknar om allt en gång till när ett spill flyttas. Saveren skriver
+  `cm`, `<f t="array" ref>` och metadata.xml, och `FormulaFile` sätter prefixen `_xlfn.`,
+  `_xlfn._xlws.`, `_xlpm.` och `_xleta.`; facit är vad Excel 365 sparar. `#SPILL!` och `#CALC!`
+  sparas som `#VALUE!`, som Excel gör (utan dess rich value). LET/LAMBDA är lokala namn i
+  `EvaluationContext.Locals`; en funktion som värde är `ValueKind.Lambda`. Strukturerade referenser
+  löses mot `TableDefinition` (från tabelldelarna i `PivotReader`). Lyftning: i en dynamisk formel
+  (`Evaluator.Lifting`) noterar `FunctionCall.Scalar` ett argument som är en matris eller ett
+  område, och `Evaluator.Run` kör funktionen en gång per element; en funktion som inte ska lyftas
+  läser argumentet med `First` (N, T). En 3D-referens (`Jan:Mar!B2`, bladnamn med kolon) blir
+  värdena från alla bladen bara i `ThreeDFunctions`. En cell i en delad formel har
+  `Cell.Shared` (`SharedOrigin`): omräkningen tolkar den första cellens formel en gång och flyttar
+  referenserna med `EvaluationContext.RowShift`/`ColumnShift`; INDIRECT och definierade namn
+  utvärderas `Unshifted`. Nya formelfunktioner kontrolleras
+  mot Excel via COM: skripten skriver formlerna till en cell och läser `Value2` (och `ARRAYTOTEXT`
+  för matriser); det svenska Excel här ger `Totalt`, decimalkomma och `\` som kolumnavgränsare.
+
+- **Formler i C# (`Fx`).** Varje funktion i `FunctionLibrary` har en metod på `Fx` med Excels
+  argument och typer (`FxNumber`, `FxText`, `FxLogical`, `FxReference`, `FxValue` för vad som
+  helst, `FxAny` för det som kan bli vad som helst, `FxLambda`). Metoderna genereras från
+  `src/Avig.Kalkyl/Fx/functions.txt` av `tools/Avig.Kalkyl.FxGen` till `Fx.Functions.g.cs`, som
+  checkas in; det som tabellen inte kan uttrycka (LET, LAMBDA, MAP, REDUCE, SCAN, SORTBY, SWITCH)
+  skrivs för hand i `Fx.cs` och har `!` i tabellen. **En ny funktion i motorn ska få en rad i
+  tabellen** och generatorn köras: `FxTests` failar annars, både när filen inte är vad tabellen
+  ger och när antalet argument skiljer sig från motorns. `FxTests` kompilerar också kod med Roslyn
+  för att visa att felen API:t ska fånga inte kompilerar.
 
 ## Versioner
 

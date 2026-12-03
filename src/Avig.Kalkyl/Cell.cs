@@ -12,12 +12,30 @@ public readonly struct Cell : IEquatable<Cell>
 {
     private readonly Style? style;
 
-    private Cell(CellValue value, string? formula, Style? style)
+    private Cell(CellValue value, string? formula, Style? style, bool dynamic, SharedOrigin? shared = null)
     {
         Value = value;
         Formula = formula;
         this.style = style;
+        Dynamic = dynamic;
+        Shared = shared;
     }
+
+    /// <summary>
+    /// For a cell of a shared formula read from a file: the formula of the first cell and how far
+    /// this one is from it. The recalculation parses the first cell's formula once and moves its
+    /// references while it evaluates, instead of parsing every cell's text. Null for any other
+    /// formula, and for a formula that has been changed.
+    /// </summary>
+    internal SharedOrigin? Shared { get; }
+
+    /// <summary>
+    /// Whether the formula is a dynamic array formula, as every formula typed in Excel 365 is: an
+    /// array result spills into the cells below and to the right. A formula read from a file is
+    /// dynamic only when the file marks it so; the others are older formulas, of which Excel
+    /// shows one value (implicit intersection).
+    /// </summary>
+    internal bool Dynamic { get; }
 
     /// <summary>A cell with no value, formula or style.</summary>
     public static Cell Empty => default;
@@ -45,7 +63,7 @@ public readonly struct Cell : IEquatable<Cell>
     /// <returns>The cell.</returns>
     public static Cell Of(CellValue value)
     {
-        return new Cell(value, null, null);
+        return new Cell(value, null, null, false);
     }
 
     /// <summary>Creates a formula cell.</summary>
@@ -75,13 +93,35 @@ public readonly struct Cell : IEquatable<Cell>
             text = text[1..];
         }
 
-        return new Cell(cachedValue, text, null);
+        return new Cell(cachedValue, text, null, true);
+    }
+
+    /// <summary>Creates a formula cell from a formula built with <see cref="Fx"/>: <c>Cell.FromFormula(Fx.Sum(Fx.Ref("B2:B9")))</c>.</summary>
+    /// <remarks>A formula converts to a cell by itself as well: <c>sheet["B10"] = Fx.Sum(...)</c>.</remarks>
+    /// <param name="formula">The formula.</param>
+    /// <returns>The cell. Excel calculates it when the file is opened.</returns>
+    public static Cell FromFormula(FxValue formula)
+    {
+        ArgumentNullException.ThrowIfNull(formula);
+
+        return FromFormula(formula.Text, CellValue.Empty);
+    }
+
+    /// <summary>Creates a formula cell from a formula built with <see cref="Fx"/>, with a result already filled in.</summary>
+    /// <param name="formula">The formula.</param>
+    /// <param name="cachedValue">The result to store, which programs that do not calculate will show.</param>
+    /// <returns>The cell.</returns>
+    public static Cell FromFormula(FxValue formula, CellValue cachedValue)
+    {
+        ArgumentNullException.ThrowIfNull(formula);
+
+        return FromFormula(formula.Text, cachedValue);
     }
 
     /// <summary>Internal factory for the reader, which knows all three parts at once.</summary>
-    internal static Cell Create(CellValue value, string? formula, Style? style)
+    internal static Cell Create(CellValue value, string? formula, Style? style, bool dynamic = false, SharedOrigin? shared = null)
     {
-        return new Cell(value, formula, style);
+        return new Cell(value, formula, style, dynamic, shared);
     }
 
     /// <summary>Gets the text, if the cell holds text.</summary>
@@ -131,7 +171,7 @@ public readonly struct Cell : IEquatable<Cell>
     {
         ArgumentNullException.ThrowIfNull(newStyle);
 
-        return new Cell(Value, Formula, newStyle);
+        return new Cell(Value, Formula, newStyle, Dynamic, Shared);
     }
 
     /// <summary>Makes the text bold.</summary>
@@ -334,3 +374,6 @@ public readonly struct Cell : IEquatable<Cell>
         return Of(value);
     }
 }
+
+/// <summary>The formula of a shared formula's first cell, and how many rows and columns a cell that shares it is from there.</summary>
+internal sealed record SharedOrigin(string Formula, int Rows, int Columns);

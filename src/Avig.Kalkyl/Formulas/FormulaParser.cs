@@ -11,6 +11,9 @@ internal sealed record ReferenceNode(ReferenceToken Reference) : Node;
 
 internal sealed record NameNode(string Name) : Node;
 
+/// <summary>A structured reference to an Excel table, such as Sales[[#This Row],[Amount]], resolved when it is evaluated.</summary>
+internal sealed record StructuredNode(string Text) : Node;
+
 /// <summary>A function call. The name is upper case without the _xlfn./_xlws. prefixes Excel adds to newer functions.</summary>
 internal sealed record FunctionNode(string Name, IReadOnlyList<Node> Arguments) : Node;
 
@@ -21,6 +24,9 @@ internal sealed record BinaryNode(string Operator, Node Left, Node Right) : Node
 internal sealed record PercentNode(Node Operand) : Node;
 
 internal sealed record ArrayNode(IReadOnlyList<IReadOnlyList<Value>> Rows) : Node;
+
+/// <summary>A call of a function value, as in LAMBDA(x, x+1)(3): the target is evaluated and called with the arguments.</summary>
+internal sealed record CallNode(Node Target, IReadOnlyList<Node> Arguments) : Node;
 
 /// <summary>An argument left out, as in IF(A1,,2).</summary>
 internal sealed record MissingNode : Node;
@@ -238,14 +244,21 @@ internal sealed class FormulaParser
                 return new LiteralNode(Value.Error(token.Text.ToUpperInvariant()));
 
             case TokenKind.Reference:
+                // A1# is ANCHORARRAY(A1), which is how Excel stores it in a file.
+                if (IsOperator("#") == true)
+                {
+                    Next();
+
+                    return new FunctionNode("ANCHORARRAY", [new ReferenceNode(token.Reference!)]);
+                }
+
                 return new ReferenceNode(token.Reference!);
 
             case TokenKind.Name:
                 return new NameNode(token.Text);
 
             case TokenKind.StructuredReference:
-                // Table references need the table definitions, which the engine does not read.
-                return new LiteralNode(Value.Ref);
+                return new StructuredNode(token.Text);
 
             case TokenKind.Function:
                 Enter();
@@ -260,7 +273,7 @@ internal sealed class FormulaParser
                 functionNesting--;
                 nesting--;
 
-                return function;
+                return ParseCalls(function);
 
             case TokenKind.OpenParen:
                 Enter();
@@ -268,7 +281,7 @@ internal sealed class FormulaParser
                 Expect(TokenKind.CloseParen, ")");
                 nesting--;
 
-                return inner;
+                return ParseCalls(inner);
 
             case TokenKind.OpenBrace:
                 return ParseArray();
@@ -281,13 +294,20 @@ internal sealed class FormulaParser
     private FunctionNode ParseFunction(Token name)
     {
         Expect(TokenKind.OpenParen, "(");
+
+        return new FunctionNode(NormalizeName(name.Text), ParseArguments());
+    }
+
+    /// <summary>The arguments after an opening parenthesis, up to and with the closing one.</summary>
+    private List<Node> ParseArguments()
+    {
         List<Node> arguments = [];
 
         if (Current.Kind == TokenKind.CloseParen)
         {
             Next();
 
-            return new FunctionNode(NormalizeName(name.Text), arguments);
+            return arguments;
         }
 
         while (true)
@@ -310,8 +330,22 @@ internal sealed class FormulaParser
 
             Expect(TokenKind.CloseParen, ")");
 
-            return new FunctionNode(NormalizeName(name.Text), arguments);
+            return arguments;
         }
+    }
+
+    /// <summary>A function value called straight away: LAMBDA(x, x+1)(3), or (LAMBDA(x, x+1))(3).</summary>
+    private Node ParseCalls(Node target)
+    {
+        while (Current.Kind == TokenKind.OpenParen)
+        {
+            Next();
+            Enter();
+            target = new CallNode(target, ParseArguments());
+            nesting--;
+        }
+
+        return target;
     }
 
     private ArrayNode ParseArray()

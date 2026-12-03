@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Xml;
 using Avig.Kalkyl.Formulas;
 using Avig.Kalkyl.Reading;
@@ -26,10 +27,35 @@ internal sealed class CellContext
 
     /// <summary>Shared formulas seen so far in the sheet: shared index to (formula, row, column) of the first cell.</summary>
     public Dictionary<string, (string Formula, int Row, int Column)> SharedFormulas { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The tokens of each shared formula, made when the first cell that shares it is read.</summary>
+    public Dictionary<string, Result<List<Token>>> SharedTokens { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The cm values (1-based indexes into metadata.xml's cellMetadata) that mark a dynamic array.</summary>
+    public IReadOnlySet<int> DynamicArrayMetadata { get; init; } = new HashSet<int>();
+
+    /// <summary>The dynamic array formulas seen in the sheet: the cell and the range of its ref.</summary>
+    public List<(int Row, int Column, string Range)> DynamicArrays { get; } = [];
 }
 
-/// <summary>A parsed cell, and whether it was part of a shared formula.</summary>
-internal readonly record struct ParsedCell(int Column, Cell Cell, int StyleIndex, bool SharedFormula);
+/// <summary>
+/// A parsed cell, and whether it was part of a shared formula. <see cref="ArrayRange"/> is the
+/// ref of an array formula (&lt;f t="array" ref="A1:A5"&gt;), <see cref="CellMetadata"/> its cm
+/// attribute, which points into metadata.xml and marks a dynamic array.
+/// </summary>
+internal readonly record struct ParsedCell(int Column, Cell Cell, int StyleIndex, bool SharedFormula)
+{
+    public string? ArrayRange { get; init; }
+
+    public int CellMetadata { get; init; }
+}
+
+/// <summary>
+/// How a formula cell is written: <see cref="IsDefinedName"/> tells defined names from function
+/// names (for the prefixes, see <see cref="FormulaFile"/>); with <see cref="ArrayRange"/> and a
+/// <see cref="CellMetadata"/> index the formula is a dynamic array spilling into that range.
+/// </summary>
+internal readonly record struct FormulaOptions(Func<string, bool>? IsDefinedName, string? ArrayRange, int CellMetadata);
 
 /// <summary>Writes and parses &lt;c&gt; elements. Shared by the streaming mode and the document model.</summary>
 internal static class CellXml
@@ -57,7 +83,13 @@ internal static class CellXml
         return NumberFormats.DateFormat;
     }
 
-    public static async Task WriteCellAsync(XmlWriter xml, Cell cell, string reference, int styleIndex, bool uses1904)
+    /// <summary>
+    /// The error codes newer than Excel 2007 (#SPILL!, #CALC! …). Excel stores them as #VALUE!
+    /// with a rich value that says which; written as themselves they are not read back.
+    /// </summary>
+    private static readonly HashSet<string> NewerErrors = new(StringComparer.Ordinal) { "#SPILL!", "#CALC!", "#FIELD!", "#BLOCKED!", "#CONNECT!", "#BUSY!", "#UNKNOWN!" };
+
+    public static async Task WriteCellAsync(XmlWriter xml, Cell cell, string reference, int styleIndex, bool uses1904, FormulaOptions options = default)
     {
         CellValue value = cell.Value;
         await xml.WriteStartElementAsync(null, "c", null);
@@ -79,7 +111,21 @@ internal static class CellXml
                 await WriteTypeAttributeAsync(xml, value.Kind);
             }
 
-            await xml.WriteElementStringAsync(null, "f", null, CellText.Encode(cell.Formula));
+            string text = CellText.Encode(FormulaFile.ToFile(cell.Formula, options.IsDefinedName));
+
+            if (options.ArrayRange is not null && options.CellMetadata > 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "cm", null, options.CellMetadata.ToString(CultureInfo.InvariantCulture));
+                await xml.WriteStartElementAsync(null, "f", null);
+                await xml.WriteAttributeStringAsync(null, "t", null, "array");
+                await xml.WriteAttributeStringAsync(null, "ref", null, options.ArrayRange);
+                await xml.WriteStringAsync(text);
+                await xml.WriteEndElementAsync();
+            }
+            else
+            {
+                await xml.WriteElementStringAsync(null, "f", null, text);
+            }
 
             if (value.Kind == CellKind.Text)
             {
@@ -165,10 +211,10 @@ internal static class CellXml
         }
     }
 
-    private static async Task<ParsedCell> ReadCellContentAsync(XmlReader reader, int rowIndex, int previousColumn, CellContext context)
+    /// <summary>The 0-based column of a cell: its r attribute, or the column after the previous cell's.</summary>
+    private static int ColumnOf(string? reference, int previousColumn, int rowIndex, CellContext context)
     {
         int column = previousColumn + 1;
-        string? reference = reader.GetAttribute("r");
 
         if (reference is not null)
         {
@@ -190,12 +236,21 @@ internal static class CellXml
             throw Damaged(context, rowIndex, CellAddress.MaxColumns - 1, "the row has more cells than a sheet has columns");
         }
 
+        return column;
+    }
+
+    private static async Task<ParsedCell> ReadCellContentAsync(XmlReader reader, int rowIndex, int previousColumn, CellContext context)
+    {
+        int column = ColumnOf(reader.GetAttribute("r"), previousColumn, rowIndex, context);
         string? type = reader.GetAttribute("t");
         int.TryParse(reader.GetAttribute("s"), NumberStyles.None, CultureInfo.InvariantCulture, out int styleIndex);
+        int.TryParse(reader.GetAttribute("cm"), NumberStyles.None, CultureInfo.InvariantCulture, out int cellMetadata);
+        string? arrayRange = null;
         string? stored = null;
         string? formula = null;
         string? inline = null;
         bool shared = false;
+        SharedOrigin? origin = null;
 
         if (reader.IsEmptyElement == false)
         {
@@ -215,9 +270,15 @@ internal static class CellXml
                 {
                     string? formulaType = reader.GetAttribute("t");
                     string? sharedIndex = reader.GetAttribute("si");
+
+                    if (string.Equals(formulaType, "array", StringComparison.Ordinal) == true)
+                    {
+                        arrayRange = reader.GetAttribute("ref");
+                    }
+
                     string text = CellText.Decode(await reader.ReadElementContentAsStringAsync());
                     shared = string.Equals(formulaType, "shared", StringComparison.Ordinal);
-                    TryResolveFormula(text, shared, sharedIndex, rowIndex, column, context, out formula);
+                    TryResolveFormula(text, shared, sharedIndex, rowIndex, column, context, out formula, out origin);
 
                     continue;
                 }
@@ -235,9 +296,349 @@ internal static class CellXml
         }
 
         await ReadAsync(reader, context);
+
+        return Build(type, styleIndex, cellMetadata, stored, inline, formula, arrayRange, shared, origin, rowIndex, column, context);
+    }
+
+    /// <summary>
+    /// Parses a cell's XML as the sheet's copier wrote it, without an XmlReader, when it has the
+    /// shape nearly every cell has: &lt;c&gt; with attributes, and at most an &lt;f&gt; and a
+    /// &lt;v&gt; holding text. Anything else (inline text, other elements, a prefix, a character
+    /// reference, a carriage return) gives false, and the cell is read with an XmlReader, which
+    /// gives the same result. Creating a reader for each cell took half the time of opening a
+    /// sheet of 478 000 formulas.
+    /// </summary>
+    public static bool TryParseSimple(string raw, int rowIndex, int previousColumn, CellContext context, out ParsedCell parsed)
+    {
+        parsed = default;
+        int position = 0;
+        string? reference = null;
+        string? type = null;
+        string? styleText = null;
+        string? metadataText = null;
+
+        if (raw.StartsWith("<c", StringComparison.Ordinal) == false || raw.Length < 3 || (raw[2] != ' ' && raw[2] != '>' && raw[2] != '/'))
+        {
+            return false;
+        }
+
+        position = 2;
+
+        if (TryReadAttributes(raw, ref position, out List<(string Name, string Value)>? attributes, out bool empty) == false)
+        {
+            return false;
+        }
+
+        foreach ((string name, string value) in attributes)
+        {
+            switch (name)
+            {
+                case "r":
+                    reference = value;
+
+                    break;
+
+                case "t":
+                    type = value;
+
+                    break;
+
+                case "s":
+                    styleText = value;
+
+                    break;
+
+                case "cm":
+                    metadataText = value;
+
+                    break;
+            }
+        }
+
+        string? stored = null;
+        string? formulaText = null;
+        string? formulaType = null;
+        string? sharedIndex = null;
+        string? arrayRange = null;
+
+        while (empty == false)
+        {
+            if (string.CompareOrdinal(raw, position, "</c>", 0, 4) == 0)
+            {
+                position += 4;
+
+                break;
+            }
+
+            if (position >= raw.Length || raw[position] != '<')
+            {
+                return false;
+            }
+
+            int nameStart = position + 1;
+            int nameEnd = nameStart;
+
+            while (nameEnd < raw.Length && char.IsAsciiLetter(raw[nameEnd]) == true)
+            {
+                nameEnd++;
+            }
+
+            string child = raw[nameStart..nameEnd];
+
+            if ((child != "f" && child != "v") || (child == "f" && formulaText is not null) || (child == "v" && stored is not null))
+            {
+                return false;
+            }
+
+            position = nameEnd;
+
+            if (TryReadAttributes(raw, ref position, out List<(string Name, string Value)>? childAttributes, out bool childEmpty) == false)
+            {
+                return false;
+            }
+
+            string content = string.Empty;
+
+            if (childEmpty == false)
+            {
+                int end = raw.IndexOf('<', position);
+
+                if (end < 0 || TryDecode(raw.AsSpan(position, end - position), out content) == false)
+                {
+                    return false;
+                }
+
+                string close = "</" + child + ">";
+
+                if (string.CompareOrdinal(raw, end, close, 0, close.Length) != 0)
+                {
+                    return false;
+                }
+
+                position = end + close.Length;
+            }
+
+            if (child == "v")
+            {
+                if (childAttributes.Count > 0)
+                {
+                    return false;
+                }
+
+                stored = content;
+
+                continue;
+            }
+
+            formulaText = content;
+
+            foreach ((string name, string value) in childAttributes)
+            {
+                switch (name)
+                {
+                    case "t":
+                        formulaType = value;
+
+                        break;
+
+                    case "si":
+                        sharedIndex = value;
+
+                        break;
+
+                    case "ref":
+                        arrayRange = value;
+
+                        break;
+                }
+            }
+        }
+
+        if (position != raw.Length)
+        {
+            return false;
+        }
+
+        int column = ColumnOf(reference, previousColumn, rowIndex, context);
+        int.TryParse(styleText, NumberStyles.None, CultureInfo.InvariantCulture, out int styleIndex);
+        int.TryParse(metadataText, NumberStyles.None, CultureInfo.InvariantCulture, out int cellMetadata);
+        string? formula = null;
+        bool shared = false;
+        SharedOrigin? origin = null;
+
+        if (string.Equals(formulaType, "array", StringComparison.Ordinal) == false)
+        {
+            arrayRange = null;
+        }
+
+        if (formulaText is not null)
+        {
+            shared = string.Equals(formulaType, "shared", StringComparison.Ordinal);
+            TryResolveFormula(CellText.Decode(formulaText), shared, sharedIndex, rowIndex, column, context, out formula, out origin);
+        }
+
+        parsed = Build(type, styleIndex, cellMetadata, stored, null, formula, arrayRange, shared, origin, rowIndex, column, context);
+
+        return true;
+    }
+
+    /// <summary>
+    /// The attributes of an element whose name has been read, up to and past its &gt; or /&gt;;
+    /// xmlns declarations are left out. False for anything the copier would not write.
+    /// </summary>
+    private static bool TryReadAttributes(string raw, ref int position, out List<(string Name, string Value)> attributes, out bool empty)
+    {
+        attributes = [];
+        empty = false;
+
+        while (position < raw.Length)
+        {
+            char next = raw[position];
+
+            if (next == ' ')
+            {
+                position++;
+
+                continue;
+            }
+
+            if (next == '>')
+            {
+                position++;
+
+                return true;
+            }
+
+            if (next == '/')
+            {
+                if (position + 1 >= raw.Length || raw[position + 1] != '>')
+                {
+                    return false;
+                }
+
+                position += 2;
+                empty = true;
+
+                return true;
+            }
+
+            int equals = raw.IndexOf("=\"", position, StringComparison.Ordinal);
+
+            if (equals < 0)
+            {
+                return false;
+            }
+
+            string name = raw[position..equals];
+            int valueEnd = raw.IndexOf('"', equals + 2);
+
+            if (valueEnd < 0 || name.Length == 0 || name.AsSpan().ContainsAny(' ', '<', '>') == true)
+            {
+                return false;
+            }
+
+            if (TryDecode(raw.AsSpan(equals + 2, valueEnd - equals - 2), out string value) == false)
+            {
+                return false;
+            }
+
+            if (name != "xmlns" && name.StartsWith("xmlns:", StringComparison.Ordinal) == false)
+            {
+                if (name.Contains(':') == true)
+                {
+                    return false;
+                }
+
+                attributes.Add((name, value));
+            }
+
+            position = valueEnd + 1;
+        }
+
+        return false;
+    }
+
+    /// <summary>Text with the five entities the copier writes decoded. False for a character reference or a carriage return, which an XmlReader would treat its own way.</summary>
+    private static bool TryDecode(ReadOnlySpan<char> text, out string decoded)
+    {
+        decoded = string.Empty;
+
+        if (text.Contains('\r') == true || text.Contains('<') == true)
+        {
+            return false;
+        }
+
+        if (text.Contains('&') == false)
+        {
+            decoded = text.ToString();
+
+            return true;
+        }
+
+        StringBuilder builder = new(text.Length);
+        int index = 0;
+
+        while (index < text.Length)
+        {
+            if (text[index] != '&')
+            {
+                builder.Append(text[index]);
+                index++;
+
+                continue;
+            }
+
+            ReadOnlySpan<char> rest = text[index..];
+
+            if (rest.StartsWith("&amp;") == true)
+            {
+                builder.Append('&');
+                index += 5;
+            }
+            else if (rest.StartsWith("&lt;") == true)
+            {
+                builder.Append('<');
+                index += 4;
+            }
+            else if (rest.StartsWith("&gt;") == true)
+            {
+                builder.Append('>');
+                index += 4;
+            }
+            else if (rest.StartsWith("&quot;") == true)
+            {
+                builder.Append('"');
+                index += 6;
+            }
+            else if (rest.StartsWith("&apos;") == true)
+            {
+                builder.Append('\'');
+                index += 6;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        decoded = builder.ToString();
+
+        return true;
+    }
+
+    /// <summary>The parsed cell from what its XML held.</summary>
+    private static ParsedCell Build(string? type, int styleIndex, int cellMetadata, string? stored, string? inline, string? formula, string? arrayRange, bool shared, SharedOrigin? origin, int rowIndex, int column, CellContext context)
+    {
         CellValue value = ToValue(type, stored, inline, styleIndex, rowIndex, column, context);
 
-        return new ParsedCell(column, Cell.Create(value, formula, context.Styles.StyleAt(styleIndex)), styleIndex, shared);
+        bool dynamic = formula is not null && arrayRange is not null && context.DynamicArrayMetadata.Contains(cellMetadata) == true;
+
+        if (dynamic == true)
+        {
+            context.DynamicArrays.Add((rowIndex, column, arrayRange!));
+        }
+
+        return new ParsedCell(column, Cell.Create(value, formula, context.Styles.StyleAt(styleIndex), dynamic, origin), styleIndex, shared) { ArrayRange = arrayRange, CellMetadata = cellMetadata };
     }
 
     public static async Task<bool> ReadAsync(XmlReader reader, CellContext context)
@@ -257,9 +658,10 @@ internal static class CellXml
     /// cells only carry the shared index, and their text is the first cell's formula moved by the
     /// distance between the two cells.
     /// </summary>
-    private static bool TryResolveFormula(string text, bool shared, string? sharedIndex, int rowIndex, int column, CellContext context, out string? formula)
+    private static bool TryResolveFormula(string text, bool shared, string? sharedIndex, int rowIndex, int column, CellContext context, out string? formula, out SharedOrigin? origin)
     {
         formula = null;
+        origin = null;
 
         if (shared == false || sharedIndex is null)
         {
@@ -274,6 +676,7 @@ internal static class CellXml
         if (text.Length > 0)
         {
             context.SharedFormulas[sharedIndex] = (text, rowIndex, column);
+            context.SharedTokens.Remove(sharedIndex);
             formula = text;
 
             return true;
@@ -284,9 +687,21 @@ internal static class CellXml
             return false;
         }
 
-        Result<string> shifted = FormulaShifter.Shift(master.Formula, rowIndex - master.Row, column - master.Column);
+        if (context.SharedTokens.TryGetValue(sharedIndex, out Result<List<Token>>? tokenized) == false)
+        {
+            tokenized = FormulaLexer.Tokenize(master.Formula);
+            context.SharedTokens[sharedIndex] = tokenized;
+        }
 
-        return shifted.IsSuccess(out formula);
+        if (tokenized.IsSuccess(out List<Token>? tokens) == false)
+        {
+            return false;
+        }
+
+        formula = FormulaShifter.Shift(master.Formula, tokens, rowIndex - master.Row, column - master.Column);
+        origin = new SharedOrigin(master.Formula, rowIndex - master.Row, column - master.Column);
+
+        return true;
     }
 
     private static CellValue ToValue(string? type, string? stored, string? inline, int styleIndex, int rowIndex, int column, CellContext context)
@@ -420,6 +835,11 @@ internal static class CellXml
 
             case CellKind.Error:
                 value.TryGetError(out string? code);
+
+                if (NewerErrors.Contains(code!) == true)
+                {
+                    return "#VALUE!";
+                }
 
                 return code!;
 

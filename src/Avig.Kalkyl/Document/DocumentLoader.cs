@@ -39,6 +39,19 @@ internal static class DocumentLoader
     {
         CellBudget budget = new(book.Limits.MaxCells);
 
+        try
+        {
+            (HashSet<int> dynamic, bool hasPart) = await DynamicArrayMetadata.ReadAsync(reader.Archive, reader.WorkbookPath, cancellationToken);
+            book.DynamicArrayIndexes = dynamic;
+            book.HasSheetMetadata = hasPart;
+        }
+        catch (XmlException)
+        {
+            // A broken metadata part: the dynamic arrays read as older array formulas, and the
+            // part is copied as it is, so nothing marks new ones.
+            book.HasSheetMetadata = true;
+        }
+
         foreach (SheetPart part in reader.SheetParts)
         {
             if (XmlParts.TryFindEntry(reader.Archive, part.Path, out ZipArchiveEntry? entry) == false)
@@ -224,7 +237,8 @@ internal static class DocumentLoader
         string? tabColor = null;
         List<(int Row, int Column, CellEntry Entry)> cells = [];
         List<(int Row, IReadOnlyList<(string, string, string, string)> Attributes)> rowAttributes = [];
-        CellContext context = new(reader.SharedStrings, reader.Styles, reader.Uses1904Dates, part.Info.Name);
+        CellContext context = new(reader.SharedStrings, reader.Styles, reader.Uses1904Dates, part.Info.Name) { DynamicArrayMetadata = book.DynamicArrayIndexes };
+
         XmlParserContext fragmentContext = new(null, namespaces, null, XmlSpace.None);
         await xml.ReadAsync();
 
@@ -294,6 +308,18 @@ internal static class DocumentLoader
             sheet.Load(row, column, cellEntry);
         }
 
+        // The cells a dynamic array spilled into hold its values; they belong to it until it is
+        // calculated again, and a value typed into one of them makes it #SPILL!.
+        foreach ((int row, int column, string range) in context.DynamicArrays)
+        {
+            sheet.SetArrayFormula(row, column, true);
+
+            if (CellRange.TryParse(range, out CellRange spill) == true && spill.First.Row == row && spill.First.Column == column && (spill.RowCount > 1 || spill.Last.Column > column))
+            {
+                sheet.LoadSpill(row, column, spill.Last.Row, spill.Last.Column);
+            }
+        }
+
         return sheet;
     }
 
@@ -308,7 +334,7 @@ internal static class DocumentLoader
     {
         if (xml.IsEmptyElement == true)
         {
-            await xml.ReadAsync();
+            xml.Read();
 
             return;
         }
@@ -323,17 +349,20 @@ internal static class DocumentLoader
         // new writer and string writer for every cell, which with the reader for the fragment
         // came to 67 kB of allocations per cell: 6.7 GB to open 100 000 formulas.
         StringBuilder rawText = new();
-        await using StringWriter rawWriter = new(rawText, CultureInfo.InvariantCulture);
-        XmlWriterSettings rawSettings = new() { ConformanceLevel = ConformanceLevel.Fragment, Async = true, NewLineHandling = NewLineHandling.None };
+        using StringWriter rawWriter = new(rawText, CultureInfo.InvariantCulture);
+        XmlWriterSettings rawSettings = new() { ConformanceLevel = ConformanceLevel.Fragment, NewLineHandling = NewLineHandling.None };
 
-        await using XmlWriter copier = XmlWriter.Create(rawWriter, rawSettings);
-        await xml.ReadAsync();
+        // The cells are read with the synchronous methods. The workbook's bytes are in memory
+        // (OpenAsync reads the whole file first), so a read never waits for I/O, and an await for
+        // every node of every cell was a third of the time it took to open a large sheet.
+        using XmlWriter copier = XmlWriter.Create(rawWriter, rawSettings);
+        xml.Read();
 
         while (XmlParts.IsEnd(xml, depth) == false)
         {
             if (XmlParts.IsElement(xml, "row") == false)
             {
-                await xml.ReadAsync();
+                xml.Read();
 
                 continue;
             }
@@ -346,31 +375,36 @@ internal static class DocumentLoader
 
             if (xml.IsEmptyElement == true)
             {
-                await xml.ReadAsync();
+                xml.Read();
 
                 continue;
             }
 
             int rowDepth = xml.Depth;
             int previousColumn = -1;
-            await xml.ReadAsync();
+            xml.Read();
 
             while (XmlParts.IsEnd(xml, rowDepth) == false)
             {
                 if (XmlParts.IsElement(xml, "c") == false)
                 {
-                    await xml.ReadAsync();
+                    xml.Read();
 
                     continue;
                 }
 
                 rawText.Clear();
-                await copier.WriteNodeAsync(xml, true);
-                await copier.FlushAsync();
+                copier.WriteNode(xml, true);
+                copier.Flush();
                 string raw = rawText.ToString();
-                using XmlReader fragment = XmlParts.CreateReader(new StringReader(raw), fragmentSettings, fragmentContext);
-                await fragment.MoveToContentAsync();
-                ParsedCell parsed = await CellXml.ReadCellAsync(fragment, rowIndex, previousColumn, context);
+
+                if (CellXml.TryParseSimple(raw, rowIndex, previousColumn, context, out ParsedCell parsed) == false)
+                {
+                    using XmlReader fragment = XmlParts.CreateReader(new StringReader(raw), fragmentSettings, fragmentContext);
+                    await fragment.MoveToContentAsync();
+                    parsed = await CellXml.ReadCellAsync(fragment, rowIndex, previousColumn, context);
+                }
+
                 previousColumn = parsed.Column;
                 string? kept = raw;
 
@@ -383,10 +417,10 @@ internal static class DocumentLoader
                 cells.Add((rowIndex, parsed.Column, new CellEntry(parsed.Cell, kept, parsed.StyleIndex, true)));
             }
 
-            await xml.ReadAsync();
+            xml.Read();
         }
 
-        await xml.ReadAsync();
+        xml.Read();
     }
 
     /// <summary>The row's attributes except r (rewritten) and spans (only a hint, and it may no longer be right).</summary>

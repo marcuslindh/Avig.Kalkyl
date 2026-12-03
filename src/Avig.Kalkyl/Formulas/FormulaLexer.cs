@@ -217,6 +217,15 @@ internal static class FormulaLexer
                 case '#':
                     string? error = ErrorLiterals.FirstOrDefault(literal => string.Compare(formula, position, literal, 0, literal.Length, StringComparison.OrdinalIgnoreCase) == 0);
 
+                    // A1# is the spill range of the dynamic array in A1 (Excel 365): the # right after a reference.
+                    if (error is null && tokens.Count > 0 && tokens[^1].Kind == TokenKind.Reference && tokens[^1].Start + tokens[^1].Text.Length == position)
+                    {
+                        tokens.Add(new Token(TokenKind.Operator, "#", start));
+                        position++;
+
+                        continue;
+                    }
+
                     if (error is null)
                     {
                         return Result<List<Token>>.Invalid($"Unknown error value at position {position} in '{formula}'.");
@@ -272,6 +281,14 @@ internal static class FormulaLexer
                 case ';':
                     tokens.Add(new Token(TokenKind.Semicolon, ";", start));
                     position++;
+
+                    continue;
+
+                // [@Amount] without a table name: the table the formula's cell is in.
+                case '[':
+                    int bracketEnd = BracketEnd(formula, position);
+                    tokens.Add(new Token(TokenKind.StructuredReference, formula[start..bracketEnd], start));
+                    position = bracketEnd;
 
                     continue;
             }
@@ -539,31 +556,10 @@ internal static class FormulaLexer
 
         if (index < formula.Length && formula[index] == '[')
         {
-            int depth = 0;
-            int end = index;
+            int end = BracketEnd(formula, index);
+            tokens.Add(new Token(TokenKind.StructuredReference, formula[position..end], position));
 
-            while (end < formula.Length)
-            {
-                if (formula[end] == '[')
-                {
-                    depth++;
-                }
-                else if (formula[end] == ']')
-                {
-                    depth--;
-
-                    if (depth == 0)
-                    {
-                        break;
-                    }
-                }
-
-                end++;
-            }
-
-            tokens.Add(new Token(TokenKind.StructuredReference, formula[position..Math.Min(end + 1, formula.Length)], position));
-
-            return Math.Min(end + 1, formula.Length);
+            return end;
         }
 
         if (string.Equals(word, "TRUE", StringComparison.OrdinalIgnoreCase) == true || string.Equals(word, "FALSE", StringComparison.OrdinalIgnoreCase) == true)
@@ -588,6 +584,44 @@ internal static class FormulaLexer
         tokens.Add(new Token(TokenKind.Name, word, position));
 
         return index;
+    }
+
+    /// <summary>
+    /// Where the bracketed part of a structured reference ends, after its closing bracket. The
+    /// brackets nest ([[#Headers],[Amount]]) and ' escapes a bracket in a column name.
+    /// </summary>
+    private static int BracketEnd(string formula, int open)
+    {
+        int depth = 0;
+        int end = open;
+
+        while (end < formula.Length)
+        {
+            if (formula[end] == '\'' && end + 1 < formula.Length)
+            {
+                end += 2;
+
+                continue;
+            }
+
+            if (formula[end] == '[')
+            {
+                depth++;
+            }
+            else if (formula[end] == ']')
+            {
+                depth--;
+
+                if (depth == 0)
+                {
+                    return end + 1;
+                }
+            }
+
+            end++;
+        }
+
+        return formula.Length;
     }
 
     /// <summary>A reference starting at a position: a cell, an area, columns (A:C) or rows (1:3).</summary>

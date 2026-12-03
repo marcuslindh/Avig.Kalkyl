@@ -456,6 +456,33 @@ public class HostileFilesTests
     }
 
     [Fact]
+    public async Task A_shared_formula_is_calculated_with_its_first_cells_formula_moved_as_its_text_is()
+    {
+        string data = """
+            <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B5" si="0">A1*2+$A$1+SUM(A$1:A1)</f></c><c r="C1"><f t="shared" ref="C1:C2" si="1">ROW()+COLUMN()</f></c><c r="E1"><f t="shared" ref="E1:F1" si="2">SUM(A:A)</f></c><c r="F1"><f t="shared" si="2"/></c><c r="G1"><f t="shared" ref="G1:G3" si="3">MAP(A1:A2,LAMBDA(x,x+A1))</f></c><c r="H1"><f t="shared" ref="H1:H2" si="4">INDIRECT("A1")+A1</f></c><c r="J1"><f t="shared" ref="I1:J2" si="5">A1</f></c></row>
+            <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/></c><c r="C2"><f t="shared" si="1"/></c><c r="H2"><f t="shared" si="4"/></c><c r="I2"><f t="shared" si="5"/></c></row>
+            <row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/></c><c r="G3"><f t="shared" si="3"/></c></row>
+            <row r="4"><c r="A4"><v>4</v></c><c r="B4"><f t="shared" si="0"/></c></row>
+            <row r="5"><c r="A5"><v>5</v></c><c r="B5"><f t="shared" si="0"/></c></row>
+            """;
+        await using MemoryStream file = File(Parts(Sheet(data)));
+        Assert.True((await Workbook.OpenAsync(file)).IsSuccess(out Workbook? book));
+        Worksheet sheet = book.Sheets[0];
+
+        await book.RecalculateAsync(RecalculationScope.All);
+
+        Assert.Equal("A3*2+$A$1+SUM(A$1:A3)", sheet["B3"].Formula);
+        Assert.Equal([(CellValue)4, 8, 13, 19, 26], Enumerable.Range(0, 5).Select(row => sheet[row, 1].Value));
+        Assert.Equal((CellValue)5, sheet["C2"].Value);
+        Assert.Equal((CellValue)15, sheet["E1"].Value);
+        Assert.Equal((CellValue)70, sheet["F1"].Value);
+        Assert.Equal((CellValue)6, sheet["G3"].Value);
+        Assert.Equal((CellValue)3, sheet["H2"].Value);
+        Assert.Equal("#REF!", sheet["I2"].Formula);
+        Assert.Equal(CellValue.Error("#REF!"), sheet["I2"].Value);
+    }
+
+    [Fact]
     public async Task A_file_without_content_types_is_saved_with_them()
     {
         List<(string Path, string Content)> parts = Parts(Sheet(OneCell));

@@ -22,6 +22,16 @@ internal static class FormulaShifter
             return Result<string>.Invalid(tokenized.Error!);
         }
 
+        return Shift(formula, tokens, rows, columns);
+    }
+
+    /// <summary>
+    /// As <see cref="Shift(string, int, int)"/>, with the formula already tokenized: a shared
+    /// formula is moved to every cell that shares it, and tokenizing it again for each cell was
+    /// most of the time it took to open a sheet of them.
+    /// </summary>
+    public static string Shift(string formula, IReadOnlyList<Token> tokens, int rows, int columns)
+    {
         string source = formula;
         int offset = 0;
 
@@ -33,8 +43,10 @@ internal static class FormulaShifter
         StringBuilder builder = new();
         int copied = offset;
 
-        foreach (Token token in tokens)
+        for (int index = 0; index < tokens.Count; index++)
         {
+            Token token = tokens[index];
+
             if (token.Kind != TokenKind.Reference || token.Reference is null)
             {
                 continue;
@@ -44,8 +56,18 @@ internal static class FormulaShifter
             // A sheet name straight after a colon is quoted: A1:Data!B2 would read as the 3D
             // reference 'A1:Data'!B2 the next time, where A1:'Data'!B2 is the area from A1 to Data!B2.
             bool afterColon = token.Start > offset && source[token.Start - 1] == ':';
-            builder.Append(ShiftReference(token.Reference, rows, columns, afterColon));
+            string shifted = ShiftReference(token.Reference, rows, columns, afterColon);
+            builder.Append(shifted);
             copied = token.Start + token.Text.Length;
+
+            // A1# moved off the sheet is #REF!, as Excel writes a spill reference whose anchor is
+            // gone; #REF!# would not parse.
+            bool spill = index + 1 < tokens.Count && tokens[index + 1].Kind == TokenKind.Operator && tokens[index + 1].Text == "#";
+
+            if (spill == true && shifted.EndsWith("#REF!", StringComparison.Ordinal) == true)
+            {
+                copied = tokens[index + 1].Start + 1;
+            }
         }
 
         builder.Append(source, copied, source.Length - copied);

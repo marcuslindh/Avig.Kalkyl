@@ -20,22 +20,40 @@ internal sealed class Recalculator
     private readonly List<string> circular = [];
     private readonly List<string> invalid = [];
 
+    /// <summary>Set when a dynamic array spilled into other cells than before, so that what reads them is calculated again.</summary>
+    private bool spillsMoved;
+
     private Recalculator(Workbook book, DateTime now, CancellationToken cancellationToken)
     {
         this.book = book;
         evaluator = new Evaluator(book, now) { CancellationToken = cancellationToken };
 
         evaluator.PendingCell = TryReadPending;
+        evaluator.SpillPending = TryCalculateAnchor;
     }
+
+    /// <summary>
+    /// How many times the whole workbook is calculated again when dynamic arrays spill into other
+    /// cells than before: a formula that reads such a cell may have been calculated before the
+    /// array moved there, since the graph only knows the arrays the workbook had at the start.
+    /// </summary>
+    private const int MaxSpillPasses = 3;
 
     public static RecalculationReport Run(Workbook book, RecalculationScope scope, DateTime now, CancellationToken cancellationToken)
     {
-        Recalculator recalculator = new(book, now, cancellationToken);
-
         // The whole recalculation runs on this thread, so the array limit holds for all of it.
         using (ValueArray.LimitTo(book.Limits.MaxArrayCells))
         {
-            return recalculator.Run(scope, cancellationToken);
+            Recalculator recalculator = new(book, now, cancellationToken);
+            RecalculationReport report = recalculator.Run(scope, cancellationToken);
+
+            for (int pass = 1; pass < MaxSpillPasses && recalculator.spillsMoved == true; pass++)
+            {
+                recalculator = new Recalculator(book, now, cancellationToken);
+                report = recalculator.Run(RecalculationScope.All, cancellationToken);
+            }
+
+            return report;
         }
     }
 
@@ -124,13 +142,25 @@ internal sealed class Recalculator
                         continue;
                     }
 
-                    if (parsed.TryGetValue(formula, out Result<Node>? tree) == false)
+                    FormulaCell cell = new(sheet, row, column);
+                    // A cell of a shared formula is evaluated with its first cell's parsed formula,
+                    // its references moved: parsing each cell's own text was most of the time it
+                    // took to recalculate a sheet of 478 000 of them.
+                    Result<Node>? tree = null;
+
+                    if (cellEntry.Cell.Shared is SharedOrigin origin)
                     {
-                        tree = FormulaParser.Parse(formula);
-                        parsed[formula] = tree;
+                        Result<Node> first = Parsed(origin.Formula);
+
+                        if (first.IsSuccess(out _) == true)
+                        {
+                            tree = first;
+                            cell.RowShift = origin.Rows;
+                            cell.ColumnShift = origin.Columns;
+                        }
                     }
 
-                    FormulaCell cell = new(sheet, row, column);
+                    tree ??= Parsed(formula);
 
                     if (tree.IsSuccess(out Node? node) == true)
                     {
@@ -148,6 +178,18 @@ internal sealed class Recalculator
         }
     }
 
+    /// <summary>A formula parsed, once for each text.</summary>
+    private Result<Node> Parsed(string formula)
+    {
+        if (parsed.TryGetValue(formula, out Result<Node>? tree) == false)
+        {
+            tree = FormulaParser.Parse(formula);
+            parsed[formula] = tree;
+        }
+
+        return tree;
+    }
+
     private void Connect()
     {
         foreach (FormulaCell cell in cells.Values)
@@ -159,13 +201,13 @@ internal sealed class Recalculator
 
             List<RangeReference> ranges = [];
             bool isVolatile = false;
-            CollectPrecedents(cell.Tree, new EvaluationContext(cell.Sheet, cell.Row, cell.Column), ranges, ref isVolatile, 0);
+            CollectPrecedents(cell.Tree, cell.Context, ranges, ref isVolatile, 0);
             cell.Volatile = isVolatile;
             cell.Ranges = ranges;
 
             foreach (RangeReference range in ranges)
             {
-                foreach (FormulaCell precedent in FormulaCellsIn(range))
+                foreach (FormulaCell precedent in FormulaCellsIn(range).Concat(AnchorsSpillingInto(range)).Distinct())
                 {
                     if (ReferenceEquals(precedent, cell) == true)
                     {
@@ -188,6 +230,15 @@ internal sealed class Recalculator
     {
         switch (node)
         {
+            case ReferenceNode reference when Evaluator.IsThreeD(reference) == true:
+                // Jan:Mar!B2 reads B2 on every sheet from Jan to Mar.
+                if (evaluator.TryResolveSheets(reference.Reference, context, out List<RangeReference> sheets) == true)
+                {
+                    ranges.AddRange(sheets);
+                }
+
+                break;
+
             case ReferenceNode reference:
                 Value resolved = evaluator.Evaluate(reference, context);
 
@@ -201,7 +252,12 @@ internal sealed class Recalculator
             case NameNode name when depth < 16:
                 if (evaluator.TryGetName(name.Name, context.Sheet, out Node? definition) == true)
                 {
-                    CollectPrecedents(definition, context, ranges, ref isVolatile, depth + 1);
+                    CollectPrecedents(definition, context.Unshifted, ranges, ref isVolatile, depth + 1);
+                }
+                else if (evaluator.Workbook.Pivots.Loaded.TableDefinitions.ContainsKey(name.Name) == true && evaluator.Evaluate(name, context) is { Kind: ValueKind.Reference } whole)
+                {
+                    // A table name alone reads the table's data.
+                    ranges.Add(whole.Reference!);
                 }
 
                 break;
@@ -213,6 +269,26 @@ internal sealed class Recalculator
                 }
 
                 foreach (Node argument in function.Arguments)
+                {
+                    CollectPrecedents(argument, context, ranges, ref isVolatile, depth);
+                }
+
+                break;
+
+            case StructuredNode structured:
+                Value table = evaluator.Evaluate(structured, context);
+
+                if (table.Kind == ValueKind.Reference)
+                {
+                    ranges.Add(table.Reference!);
+                }
+
+                break;
+
+            case CallNode call:
+                CollectPrecedents(call.Target, context, ranges, ref isVolatile, depth);
+
+                foreach (Node argument in call.Arguments)
                 {
                     CollectPrecedents(argument, context, ranges, ref isVolatile, depth);
                 }
@@ -266,6 +342,18 @@ internal sealed class Recalculator
         {
             bool seed = scope == RecalculationScope.All || cell.Volatile == true || book.ChangedCells.Contains((cell.Sheet, cell.Row, cell.Column)) == true;
 
+            // A dynamic array is calculated again when a cell in its way changed, and when it could
+            // not spill, since the cell that was in the way may have been emptied.
+            if (seed == false && book.ChangedCells.Count > 0 && cell.Sheet.Spills.TryGetValue((cell.Row, cell.Column), out (int LastRow, int LastColumn) end) == true)
+            {
+                seed = book.ChangedCells.Any(changed => ReferenceEquals(changed.Sheet, cell.Sheet) && changed.Row >= cell.Row && changed.Row <= end.LastRow && changed.Column >= cell.Column && changed.Column <= end.LastColumn) == true;
+            }
+
+            if (seed == false && book.ChangedCells.Count > 0 && cell.Sheet[cell.Row, cell.Column].Value.TryGetError(out string? code) == true && code == SpillError)
+            {
+                seed = true;
+            }
+
             if (seed == false && book.ChangedCells.Count > 0)
             {
                 seed = cell.Ranges.Any(range => book.ChangedCells.Any(changed => range.Contains(changed.Sheet, changed.Row, changed.Column) == true)) == true;
@@ -296,6 +384,20 @@ internal sealed class Recalculator
         return affected;
     }
 
+    /// <summary>The formulas whose arrays spill into a range: reading a spilled cell depends on its anchor.</summary>
+    private IEnumerable<FormulaCell> AnchorsSpillingInto(RangeReference range)
+    {
+        foreach (((int row, int column), (int lastRow, int lastColumn)) in range.Sheet.Spills)
+        {
+            bool overlaps = row <= range.LastRow && lastRow >= range.FirstRow && column <= range.LastColumn && lastColumn >= range.FirstColumn;
+
+            if (overlaps == true && cells.TryGetValue((range.Sheet, row, column), out FormulaCell? anchor) == true)
+            {
+                yield return anchor;
+            }
+        }
+    }
+
     private IEnumerable<FormulaCell> FormulaCellsIn(RangeReference range)
     {
         if (indexes.TryGetValue(range.Sheet, out SheetIndex? index) == false)
@@ -306,18 +408,34 @@ internal sealed class Recalculator
         return index.Within(range);
     }
 
+    private const string SpillError = "#SPILL!";
+
     private void Calculate(FormulaCell cell)
     {
         cell.State = CellState.InProgress;
         Value result = Value.Name;
+        bool dynamic = cell.Sheet.TryGetEntry(cell.Row, cell.Column, out CellEntry? entry) == true && entry.Cell.Dynamic == true;
+        bool outerArrayUsed = evaluator.ArrayUsed;
+        bool outerLifting = evaluator.Lifting;
+        evaluator.ArrayUsed = false;
+        evaluator.Lifting = dynamic;
 
         if (cell.Tree is not null)
         {
-            EvaluationContext context = new(cell.Sheet, cell.Row, cell.Column);
+            EvaluationContext context = cell.Context;
 
             using (ValueArray.BeginFormula())
             {
-                result = evaluator.Dereference(evaluator.Evaluate(cell.Tree, context), context);
+                Value raw = evaluator.Evaluate(cell.Tree, context);
+
+                if (dynamic == true)
+                {
+                    result = Spill(cell, raw, context);
+                }
+                else
+                {
+                    result = evaluator.Dereference(raw, context);
+                }
             }
         }
 
@@ -326,8 +444,119 @@ internal sealed class Recalculator
             result = Value.FromNumber(0);
         }
 
+        // A formula that gave an array is a dynamic array formula also when it could not spill:
+        // written as an ordinary one, Excel would show its first value instead of #SPILL!.
+        bool spilling = cell.Sheet.Spills.ContainsKey((cell.Row, cell.Column)) == true || (result.IsError == true && result.Text == SpillError);
+        cell.ArrayFormula = dynamic == true && (evaluator.ArrayUsed == true || spilling == true);
+        evaluator.ArrayUsed = outerArrayUsed;
+        evaluator.Lifting = outerLifting;
         cell.Result = result;
         cell.State = CellState.Done;
+    }
+
+    /// <summary>
+    /// The result of a dynamic array formula. An array (or a range of more than one cell) spills:
+    /// its values go into the cells below and to the right, and the formula's own cell shows the
+    /// first. When a cell in the way holds something, or the array would leave the sheet, the
+    /// formula is #SPILL! and spills nothing.
+    /// </summary>
+    private Value Spill(FormulaCell cell, Value raw, EvaluationContext context)
+    {
+        Worksheet sheet = cell.Sheet;
+        sheet.Spills.TryGetValue((cell.Row, cell.Column), out (int LastRow, int LastColumn) before);
+        bool spilledBefore = sheet.Spills.ContainsKey((cell.Row, cell.Column));
+        bool wide = raw.Kind == ValueKind.Array || (raw.Kind == ValueKind.Reference && raw.Reference!.IsSingleCell == false);
+
+        if (wide == false)
+        {
+            Forget(cell, spilledBefore);
+
+            return evaluator.Dereference(raw, context);
+        }
+
+        ValueArray array = evaluator.ToValueArray(raw);
+
+        if (array.Rows == 0 || array.Columns == 0)
+        {
+            Forget(cell, spilledBefore);
+
+            return Value.Calc;
+        }
+
+        if (array.Rows == 1 && array.Columns == 1)
+        {
+            Forget(cell, spilledBefore);
+
+            return Spilled(array[0, 0]);
+        }
+
+        int lastRow = cell.Row + array.Rows - 1;
+        int lastColumn = cell.Column + array.Columns - 1;
+
+        if (sheet.CanSpill(cell.Row, cell.Column, lastRow, lastColumn) == false)
+        {
+            Forget(cell, spilledBefore);
+
+            return Value.Error(SpillError);
+        }
+
+        CellValue[,] values = new CellValue[array.Rows, array.Columns];
+
+        for (int row = 0; row < array.Rows; row++)
+        {
+            for (int column = 0; column < array.Columns; column++)
+            {
+                Style style = sheet[cell.Row + row, cell.Column + column].Style;
+                values[row, column] = ToCellValue(Spilled(array[row, column]), style, book.Uses1904Dates);
+            }
+        }
+
+        sheet.Spill(cell.Row, cell.Column, values);
+
+        if (spilledBefore == false || before != (lastRow, lastColumn))
+        {
+            spillsMoved = true;
+        }
+
+        return Spilled(array[0, 0]);
+    }
+
+    /// <summary>An item of a spilled array as a cell shows it: a blank is 0, as in Excel.</summary>
+    private static Value Spilled(Value item)
+    {
+        if (item.IsBlank == true)
+        {
+            return Value.FromNumber(0);
+        }
+
+        if (item.Kind is ValueKind.Lambda or ValueKind.Reference or ValueKind.Array)
+        {
+            return Value.Calc;
+        }
+
+        return item;
+    }
+
+    private void Forget(FormulaCell cell, bool spilledBefore)
+    {
+        if (spilledBefore == true)
+        {
+            cell.Sheet.ClearSpill(cell.Row, cell.Column);
+            spillsMoved = true;
+        }
+    }
+
+    /// <summary>A cell of a spilled array is read: its anchor is calculated first if it is waiting.</summary>
+    private bool TryCalculateAnchor(Worksheet sheet, int row, int column)
+    {
+        if (cells.TryGetValue((sheet, row, column), out FormulaCell? anchor) == false || anchor.Affected == false || anchor.State != CellState.NotStarted)
+        {
+            return false;
+        }
+
+        Calculate(anchor);
+
+        return true;
     }
 
     /// <summary>A formula cell read during the recalculation: its new value, calculated now if needed.</summary>
@@ -367,6 +596,7 @@ internal sealed class Recalculator
     {
         Style style = cell.Sheet[cell.Row, cell.Column].Style;
         cell.Sheet.SetCalculated(cell.Row, cell.Column, ToCellValue(cell.Result, style, book.Uses1904Dates));
+        cell.Sheet.SetArrayFormula(cell.Row, cell.Column, cell.ArrayFormula);
     }
 
     /// <summary>A result as a cell value. A number in a cell with a date format becomes a date.</summary>
@@ -393,6 +623,10 @@ internal sealed class Recalculator
 
             case ValueKind.Error:
                 return CellValue.Error(result.Text!);
+
+            // A function cannot be shown in a cell: =LAMBDA(x, x) is #CALC! in Excel.
+            case ValueKind.Lambda:
+                return CellValue.Error("#CALC!");
 
             default:
                 return CellValue.Number(0);
@@ -421,6 +655,14 @@ internal sealed class Recalculator
 
         public Node? Tree { get; set; }
 
+        /// <summary>For a cell of a shared formula, how far it is from the first cell, whose parsed formula <see cref="Tree"/> is.</summary>
+        public int RowShift { get; set; }
+
+        /// <inheritdoc cref="RowShift"/>
+        public int ColumnShift { get; set; }
+
+        public EvaluationContext Context => new(Sheet, Row, Column, null, RowShift, ColumnShift);
+
         public IReadOnlyList<RangeReference> Ranges { get; set; } = [];
 
         public List<FormulaCell> Precedents { get; } = [];
@@ -428,6 +670,9 @@ internal sealed class Recalculator
         public List<FormulaCell> Dependents { get; } = [];
 
         public bool Volatile { get; set; }
+
+        /// <summary>Whether the formula is written as a dynamic array formula (see <see cref="Worksheet.IsArrayFormula"/>).</summary>
+        public bool ArrayFormula { get; set; }
 
         public bool Affected { get; set; }
 

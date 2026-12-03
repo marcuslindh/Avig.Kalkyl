@@ -119,6 +119,17 @@ internal static class StatisticalFunctionsAggregates
                 continue;
             }
 
+            // An array counts every item, the empty ones that FILTER or SORT made of blank cells too
+            // (Excel 365); a reference only the cells that are not blank.
+            Value raw = call.Raw(index);
+
+            if (raw.Kind == ValueKind.Array)
+            {
+                count += (long)raw.Array!.Rows * raw.Array.Columns;
+
+                continue;
+            }
+
             if (call.IsRangeOrArray(index) == true)
             {
                 foreach (Value item in call.NonBlankValues(index))

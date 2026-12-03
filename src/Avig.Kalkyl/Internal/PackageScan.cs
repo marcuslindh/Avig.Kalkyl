@@ -35,6 +35,15 @@ internal sealed class PackageScan
         this.removalBlocker = removalBlocker;
     }
 
+    /// <summary>The pivot cache definitions filled from a data connection (the data model too), which go with the connections.</summary>
+    public IReadOnlySet<string> ConnectionCaches { get; private init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The charts whose series are drawn from another workbook; their cached values become fixed values.</summary>
+    public IReadOnlySet<string> ExternalCharts { get; private init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether the package has a data model (Power Pivot), which goes with the connections.</summary>
+    public bool HasDataModel { get; private init; }
+
     /// <summary>A scan of a workbook made in memory, which has nothing in it.</summary>
     public static PackageScan Empty { get; } = new(ActiveContent.None, [], new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase), string.Empty);
 
@@ -165,52 +174,19 @@ internal sealed class PackageScan
             found |= ActiveContent.ExternalReferences;
         }
 
-        string blocker = await FindRemovalBlockerAsync(found, external, contentTypes, charts, pivotCaches, dataModel, reading, cancellationToken);
+        HashSet<string> connectionCaches = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> externalCharts = new(StringComparer.OrdinalIgnoreCase);
 
-        return new PackageScan(found, external, relationships, contentTypes, dataMashupParts, blocker);
-    }
-
-    /// <summary>
-    /// What <see cref="Workbook.RemoveActiveContent"/> could not take out without breaking the
-    /// workbook or changing what it shows: a pivot table or the data model fed by a connection, a
-    /// chart drawn from another workbook, or an external relationship in a part it does not clean.
-    /// Empty when there is nothing in the way.
-    /// </summary>
-    private static async Task<string> FindRemovalBlockerAsync(
-        ActiveContent found,
-        List<OpcExternalRelationship> external,
-        Dictionary<string, string> contentTypes,
-        List<ZipArchiveEntry> charts,
-        List<ZipArchiveEntry> pivotCaches,
-        bool dataModel,
-        Action<string> reading,
-        CancellationToken cancellationToken)
-    {
         if (found.HasFlag(ActiveContent.DataConnections) == true)
         {
-            if (dataModel == true)
-            {
-                return "a data model (Power Pivot)";
-            }
-
             foreach (ZipArchiveEntry pivotCache in pivotCaches)
             {
                 reading(pivotCache.FullName);
 
                 if (await HasElementWithAttributeAsync(pivotCache, "cacheSource", "connectionId", cancellationToken) == true)
                 {
-                    return "a pivot table that gets its data from a data connection";
+                    connectionCaches.Add(pivotCache.FullName.Replace('\\', '/'));
                 }
-            }
-        }
-
-        foreach (OpcExternalRelationship reference in external)
-        {
-            contentTypes.TryGetValue(reference.SourcePart, out string? sourceType);
-
-            if (ActiveContentRemoval.CanCleanExternalReferencesIn(reference.SourcePart, sourceType ?? string.Empty) == false)
-            {
-                return $"an external reference in '{reference.SourcePart}' (to '{reference.Target}')";
             }
         }
 
@@ -222,8 +198,44 @@ internal sealed class PackageScan
 
                 if (await HasExternalFormulaAsync(chart, cancellationToken) == true)
                 {
-                    return "a chart whose data comes from another workbook";
+                    externalCharts.Add(chart.FullName.Replace('\\', '/'));
                 }
+            }
+        }
+
+        string blocker = FindRemovalBlocker(external, contentTypes, connectionCaches);
+
+        return new PackageScan(found, external, relationships, contentTypes, dataMashupParts, blocker)
+        {
+            ConnectionCaches = connectionCaches,
+            ExternalCharts = externalCharts,
+            HasDataModel = dataModel,
+        };
+    }
+
+    /// <summary>
+    /// What <see cref="Workbook.RemoveActiveContent"/> could not take out without breaking the
+    /// workbook or changing what it shows: a pivot table or the data model fed by a connection, a
+    /// chart drawn from another workbook, or an external relationship in a part it does not clean.
+    /// Empty when there is nothing in the way.
+    /// </summary>
+    private static string FindRemovalBlocker(List<OpcExternalRelationship> external, Dictionary<string, string> contentTypes, HashSet<string> connectionCaches)
+    {
+        // A slicer or a timeline on a pivot table of a connection would be left filtering nothing.
+        bool filters = contentTypes.Values.Any(type => type.EndsWith("slicerCache+xml", StringComparison.OrdinalIgnoreCase) == true || type.EndsWith("timelineCache+xml", StringComparison.OrdinalIgnoreCase) == true);
+
+        if (connectionCaches.Count > 0 && filters == true)
+        {
+            return "a slicer or a timeline on a pivot table that gets its data from a data connection";
+        }
+
+        foreach (OpcExternalRelationship reference in external)
+        {
+            contentTypes.TryGetValue(reference.SourcePart, out string? sourceType);
+
+            if (ActiveContentRemoval.CanCleanExternalReferencesIn(reference.SourcePart, sourceType ?? string.Empty) == false)
+            {
+                return $"an external reference in '{reference.SourcePart}' (to '{reference.Target}')";
             }
         }
 

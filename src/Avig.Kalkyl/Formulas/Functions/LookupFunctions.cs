@@ -50,6 +50,31 @@ internal static class LookupFunctions
             return error;
         }
 
+        // In a dynamic array formula ROW(A1:A3) is {1;2;3}; in an older one, the first row.
+        if (call.Evaluator.Lifting == true && row == true && reference.Rows > 1)
+        {
+            ValueArray rows = new(reference.Rows, 1);
+
+            for (int index = 0; index < reference.Rows; index++)
+            {
+                rows[index, 0] = Value.FromNumber(reference.FirstRow + index + 1);
+            }
+
+            return Value.FromArray(rows);
+        }
+
+        if (call.Evaluator.Lifting == true && row == false && reference.Columns > 1)
+        {
+            ValueArray columns = new(1, reference.Columns);
+
+            for (int index = 0; index < reference.Columns; index++)
+            {
+                columns[0, index] = Value.FromNumber(reference.FirstColumn + index + 1);
+            }
+
+            return Value.FromArray(columns);
+        }
+
         if (row == true)
         {
             return Value.FromNumber(reference.FirstRow + 1);
@@ -78,7 +103,8 @@ internal static class LookupFunctions
             return Value.Ref;
         }
 
-        return call.Evaluator.Evaluate(node, call.Context);
+        // The text is a reference of its own: a shared formula's move does not apply to it.
+        return call.Evaluator.Evaluate(node, call.Context.Unshifted);
     }
 
     /// <summary>OFFSET(reference, rows, columns, [height], [width]): a reference moved and resized. Outside the sheet is #REF!.</summary>
