@@ -58,6 +58,10 @@ slicers.
 | Add charts, pictures or conditional formatting | `AddChart`, `AddPicture`, `AddConditionalFormat` | [15](#15-charts)–[17](#17-conditional-formatting) |
 | Build a dashboard: cards, buttons that link to sheets, SVG icons, styled charts | `AddShape`, `AddGroup`, `Picture.FromSvg`, `Chart` options, `SheetView` | [20](#20-shapes-groups-and-dashboards)–[22](#22-sheet-view-and-cell-links) |
 | Summarise data in pivot tables with slicers, and read them in formulas | `AddPivotTable`, `AddSlicer`, `GETPIVOTDATA` | [23](#23-pivot-tables-and-slicers) |
+| Make a block of cells an Excel table with a totals row, and refer to it by name | `AddTable`, `Fx.Table`, `Workbook.Tables` | [24](#24-excel-tables) |
+| Show a trend in a cell with sparklines | `AddSparklines` | [25](#25-sparklines) |
+| Set row heights, hide and group rows and columns, insert and delete them, add notes | `SetRowHeight`, `GroupRows`, `InsertRows`, `AddNote` | [26](#26-rows-columns-and-notes) |
+| Set up printing and protect a sheet | `PageSetup`, `Protection` | [27](#27-printing-and-protection) |
 | Find macros, links and connections in a file from outside, and take them out | `Workbook.ActiveContent`, `RemoveActiveContent` | [18](#18-macros), [19](#19-active-content) |
 | Start from a finished workbook | the samples below | [Gallery](#gallery) |
 
@@ -184,7 +188,7 @@ await foreach (Result<Customer> row in Xlsx.ReadAsync<Customer>("customers.xlsx"
   booleans stored as text (`"1,5"`, `"2026-01-02"`, `"ja"`) are understood.
 - The generator reports what it cannot map at compile time: KALK001 (type not partial), KALK002
   (property type not supported), KALK003 (no public parameterless constructor), KALK004 (nested
-  or generic type).
+  or generic type). KALK010–KALK012 are the formula analyzer's, in [14](#14-calculate-formulas).
 
 ## 2. Typed lists in a file you build yourself
 
@@ -734,10 +738,10 @@ Console.WriteLine($"Dates count from 1904: {book.Uses1904Dates}");
 
 The engine follows Excel's conversions, comparison rules, error propagation, implicit
 intersection, array arithmetic (`SUMPRODUCT((A1:A9>0)*B1:B9)`), defined names, shared formulas,
-structured references to the tables of an opened file (`Sales[Amount]`, `Sales[[#This Row],[Qty]]`,
-`[@Qty]`), 3D references (`SUM(Jan:Mar!B2)` in the functions Excel takes them in: SUM, AVERAGE,
-COUNT, MAX, MIN and the like) and the 1900 and 1904 date systems. Not supported: R1C1
-references in INDIRECT, and external workbooks. Text that a formula reads as a number or a date
+structured references to Excel tables (`Sales[Amount]`, `Sales[[#This Row],[Qty]]`, `[@Qty]`),
+3D references (`SUM(Jan:Mar!B2)` in the functions Excel takes them in: SUM, AVERAGE, COUNT, MAX,
+MIN and the like, and VSTACK and HSTACK, which stack the sheets), R1C1 references in INDIRECT
+(`INDIRECT("R[-1]C",FALSE)`) and the 1900 and 1904 date systems. Not supported: external workbooks. Text that a formula reads as a number or a date
 (`"1,5"*2`, `YEAR("3/2/2013")`) is read in `Workbook.Culture`, the machine's unless you set it;
 set it to the culture the workbook was made in to get the results its author saw. ISO dates
 (`2026-02-01`) are read in every culture, and TEXT, DOLLAR and FIXED are not affected by it.
@@ -889,6 +893,17 @@ if (missing.IsFailure(out string? reason, out ResultStatus status) == true)
 
 await book.SaveAsync("budget-charts.xlsx");
 ```
+
+Formulas written as text are checked when the code compiles, as long as the text is a constant: the
+package brings an analyzer that reads the formula in `Cell.FromFormula`, `Worksheet.SetFormula`,
+`Workbook.Evaluate` and `ConditionalFormat.WhenFormula`. A function the engine does not know is
+warning KALK010 (`'SUMM' is not a function Avig.Kalkyl calculates … did you mean SUM?`; a LAMBDA saved
+under a name in the workbook is called the same way, so it is a warning), too few or too many
+arguments is error KALK011 (`ROUND takes 2 arguments, not 1`), and a parenthesis, quote or bracket
+left open is error KALK012. In Visual Studio and Rider the refactoring **Build the formula with Fx**
+turns such a text into the Fx calls that build the same formula, when the result compiles there:
+`Cell.FromFormula("=ROUND(SUM(A1:A3)*1.25,0)")` becomes `Cell.FromFormula(Fx.Round(Fx.Sum(Fx.Ref("A1:A3")) * 1.25, 0))`.
+Arrays, LET and LAMBDA, and a function given as a value have no such form and are left as they are.
 
 Colours per point, data labels, gradients, axes, fonts and combination charts are in
 [21](#21-chart-styling-and-combination-charts). The charts store no copy of the values: a program
@@ -1369,6 +1384,413 @@ of its own rather than sharing one the file has. A pivot table on a data connect
 model (Power Pivot), calculated fields and items, grouping of dates and numbers, sorting by value,
 the Values field on rows, and timelines are not supported; files that have them keep them.
 
+## 24. Excel tables
+
+`Worksheet.AddTable` makes a block of cells an Excel table, as Insert, Table does: a name, the
+headings in the first row, filter buttons, a style and, with `Totals`, a totals row under the data
+with Excel's SUBTOTAL formulas. Formulas can use the table at once, written as text
+(`Orders[Amount]`) or built with `Fx.Table`, and so can a pivot table added after it
+(`new PivotTable("ByRegion", "Orders")`). An empty heading becomes Column1, Column2 …, and a
+repeated one gets a number, as in Excel. `Workbook.Tables` lists the tables the file had and those
+added.
+
+<!-- example: tables -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Orders").IsFailure(out string? error, out _, out Worksheet? orders) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+orders["A1"] = "Region";
+orders["B1"] = "Amount";
+orders["C1"] = "Unit Price";
+string[] regions = ["East", "West", "East", "North"];
+
+for (int row = 1; row <= regions.Length; row++)
+{
+    orders[row, 0] = regions[row - 1];
+    orders[row, 1] = row * 10;
+    orders[row, 2] = 2.5;
+}
+
+Table table = new("Orders") { Style = TableStyle.Medium9 };
+
+table.Totals["Amount"] = TotalsFunction.Sum;            // a totals row under the data: SUBTOTAL(109,Orders[Amount])
+
+if (orders.AddTable(table, "A1:C5").IsFailure(out error, out _) == true)
+{
+    Console.WriteLine(error);                           // a name taken, an overlap, a heading that is a formula …
+
+    return;
+}
+
+FxTable sales = Fx.Table("Orders");
+orders["E1"] = Fx.SumIfs(sales["Amount"], sales["Region"], "East");     // SUMIFS(Orders[Amount],Orders[Region],"East")
+orders["E2"] = Fx.Sum(sales["Unit Price"] * sales["Amount"]);           // Orders[Unit Price]: escaped as Excel writes it
+orders["D2"] = sales.ThisRow("Amount") * 2;                             // Orders[[#This Row],[Amount]], Excel's [@Amount]
+orders["F1"] = Cell.FromFormula("=COUNTA(Orders[Region])");             // as text, the same reference
+
+await book.RecalculateAsync();
+Console.WriteLine($"{orders["B6"].Value} {orders["E1"].Value} {orders["E2"].Value}");   // 100 40 250
+
+foreach (TableInfo info in book.Tables)
+{
+    Console.WriteLine($"{info.Name} on {info.Sheet} at {info.Range}: {string.Join(", ", info.Columns)}");   // Orders on Orders at A1:C6: Region, Amount, Unit Price
+}
+
+await book.SaveAsync("orders.xlsx");
+```
+
+A heading changed after the table was added is read again when the workbook is recalculated or
+saved; formulas that named the old heading then give #REF!, as they would in Excel. The table does not
+grow when rows are added under it, and it cannot be resized or removed through the API. Tables are
+in the document model only, not in `XlsxWriter`.
+## 25. Sparklines
+
+`AddSparklines` puts small charts in cells, as Insert, Sparklines does: a line, columns or
+win/loss, one per cell, each over a row or a column of the data. A column of cells takes the data's
+rows (`B2:M4` into `N2:N4`), a row of cells its columns (`B2:M4` into `B5:M5`), and the data may be on
+another sheet (`'Sales 2026'!B2:M4`). Markers, the high, low, first, last and negative points, the
+axis, the colours, the line weight, empty cells and the scale of the vertical axis are as on Excel's
+Sparkline tab. `SheetWriter.AddSparklines` works the same way, and sparklines a file already has are
+kept.
+
+<!-- example: sparklines -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sales) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+string[] regions = ["East", "West", "North"];
+
+for (int row = 0; row < regions.Length; row++)
+{
+    sales[row + 1, 0] = regions[row];
+
+    for (int month = 1; month <= 12; month++)
+    {
+        sales[row + 1, month] = (row + 1) * 10 + month % 4 - 2;
+    }
+}
+
+// One line per region in N2:N4, from the twelve months in B2:M4; the highest month in red.
+Sparklines trends = new(SparklineType.Line, "B2:M4") { ShowHigh = true, ShowMarkers = true };
+
+// One column chart per month under the table, all on the same scale.
+Sparklines months = new(SparklineType.Column, "B2:M4") { MinimumScale = SparklineScale.Group, MaximumScale = SparklineScale.Group };
+
+if (sales.AddSparklines(trends, "N2:N4").IsFailure(out error, out _) == true
+    || sales.AddSparklines(months, "B5:M5").IsFailure(out error, out _) == true)
+{
+    Console.WriteLine(error);   // data that does not pair with the cells, a cell that has one already …
+
+    return;
+}
+
+await book.SaveAsync("sales-trends.xlsx");
+```
+
+A date axis and right-to-left sparklines are not supported. Renaming a sheet changes the data of
+the sparklines that read it; nothing reads sparklines back from a file into the API.
+## 26. Rows, columns and notes
+
+Rows get a height (`SetRowHeight`), rows and columns can be hidden, and `GroupRows` and
+`GroupColumns` group them as Data, Group does, collapsed or not. `InsertRows`, `DeleteRows`,
+`InsertColumns` and `DeleteColumns` move the cells as Excel's Insert and Delete do, and formulas on
+every sheet, defined names, tables, merged cells, conditional formats, data validation, links,
+sparklines, notes, comments, pictures, charts, shapes and the print settings follow, the file's own
+included; an area the new rows fall inside grows, and a reference to a deleted cell becomes
+#REF!, as in Excel. `AddNote` puts a note on a cell; `Notes` lists them, the file's included. The
+streaming writer has the same row settings in `RowOptions` (`WriteRowAsync(cells, options)`), and
+`SetColumnHidden`, `GroupColumns` and `AddNote`.
+
+<!-- example: layout -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Budget").IsFailure(out string? error, out _, out Worksheet? budget) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+string[] items = ["Rent", "Power", "Phone", "Travel"];
+
+for (int row = 0; row < items.Length; row++)
+{
+    budget[row + 1, 0] = items[row];
+    budget[row + 1, 1] = (row + 1) * 1000;
+}
+
+budget["A6"] = "Total";
+budget["B6"] = Fx.Sum(Fx.Ref("B2:B5"));
+budget.SetRowHeight(0, 28);                         // points
+budget.SetColumnWidth(0, 18);
+budget.GroupRows(1, 4, collapsed: true);            // the items fold away under Total, as Data, Group does
+budget.SetColumnHidden(2, true);
+
+if (budget.AddNote("B6", new Note("Checked against the ledger") { Author = "Finance" }).IsFailure(out error, out _) == true)
+{
+    Console.WriteLine(error);                       // a cell has one note
+
+    return;
+}
+
+// Insert a row among the items: the cells below move down, and SUM(B2:B5) grows to SUM(B2:B6).
+if (budget.InsertRows(4).IsFailure(out error, out _) == true)
+{
+    Console.WriteLine(error);                       // cells pushed off the sheet, or something that cannot move yet
+
+    return;
+}
+
+budget["A5"] = "Insurance";
+budget["B5"] = 500;
+await book.RecalculateAsync();
+Console.WriteLine($"{budget["B7"].Formula} = {budget["B7"].Value}");   // SUM(B2:B6) = 10500
+await book.SaveAsync("budget-layout.xlsx");
+```
+
+Inserting and deleting refuses (`Invalid`, with the reason) what cannot follow yet: a pivot table
+or its data, the data of a chart added with `AddChart`, a deletion that would take every cell a
+picture is drawn over, columns inside a table from a file, a file's slicers or legacy array
+formulas, and pictures added to a sheet whose drawing came from the file.
+
+## 27. Printing and protection
+
+`PageSetup` is Excel's Page Layout tab: orientation, paper, scaling or fit to pages, margins, a
+header and footer in Excel's codes, the print area, rows and columns repeated on every page, and
+page breaks. `Protection` protects the sheet as Review, Protect Sheet does, with what the user may
+still do and a password Excel accepts (SHA-512, as Excel stores it); cells stay changeable with
+`Style.Unlocked` (`Cell.Unlock()`), and `Style.HideFormula` hides a formula. Both work on
+`SheetWriter` too (`SetPageSetup`, `Protect`), and an opened file keeps its own until they are set.
+
+<!-- example: printing -->
+```csharp
+report.PageSetup = new PageSetup
+{
+    Orientation = PageOrientation.Landscape,
+    Paper = PaperSize.A4,
+    FitToWidth = 1,                                 // every column on one page wide …
+    FitToHeight = 0,                                // … as many pages tall as it takes
+    Margins = PageMargins.Narrow,
+    PrintArea = "A1:H200",
+    RepeatRows = "1:2",                             // the headings on every page
+    RowBreaks = [100],                              // a new page at row 101
+    Header = new HeaderFooter(Center: HeaderFooter.Text("Sales & costs") + " " + HeaderFooter.SheetName),
+    Footer = new HeaderFooter(Right: "Page " + HeaderFooter.PageNumber + " of " + HeaderFooter.PageCount),
+};
+
+report["B3"] = Cell.Of(0).Unlock();                // the one cell users may change
+report.Protection = new SheetProtection { Password = "change me", FormatColumns = true, Sort = true };
+
+await book.SaveAsync("report.xlsx");
+```
+
+## 28. Fitting, merging, sorting and filtering
+
+`AutoFitColumns` makes columns as wide as their widest cell, as double-clicking a column edge does,
+measuring each cell as it shows (in its number format, font and size); the streaming writer's
+widths come before the rows, so `SheetWriter.FitWidth(text, style)` measures a text for
+`SetColumnWidth`. `MergeCells` merges a block (both writers), `UnmergeCells` takes merges away and
+`MergedCells` lists them, the file's included. `Sort` sorts the rows of a range by one or more
+columns in Excel's order, and `Filter` hides the rows a filter button would hide, by values
+(`FilterCriteria.Values`) or one or two comparisons (`FilterCriteria.Where`, with `*` and `?` in
+text); `ClearFilters` shows them again.
+
+<!-- example: sort-filter -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sales) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+sales["A1"] = Cell.Of("Region").Bold();
+sales["B1"] = Cell.Of("Representative").Bold();
+sales["C1"] = Cell.Of("Amount").Bold();
+(string Region, string Representative, double Amount)[] rows = [("North", "Ada Lindqvist", 1200), ("South", "Bo Ek", 950), ("North", "Cecilia Öberg-Hansson", 400), ("East", "Dan Berg", 1800)];
+
+for (int row = 0; row < rows.Length; row++)
+{
+    sales[row + 1, 0] = rows[row].Region;
+    sales[row + 1, 1] = rows[row].Representative;
+    sales[row + 1, 2] = Cell.Of(rows[row].Amount).NumberFormat("# ##0");
+}
+
+// By region A to Z, the largest amount first within a region; blank cells always go last, as in Excel.
+Result sorted = sales.Sort("A2:C5", new SortKey(0), new SortKey(2, Descending: true));
+
+sales["A6"] = Cell.Of("Total").Bold();
+sales["C6"] = Fx.Sum(Fx.Ref("C2:C5"));
+Result merged = sales.MergeCells("A6:B6");          // Invalid when it overlaps cells already merged
+await book.RecalculateAsync();
+
+// Show only the rows of 1 000 or more, as a filter button does; the others are hidden.
+Result filtered = sales.Filter(2, FilterCriteria.Where(FilterOperator.GreaterThanOrEqual, 1000));
+sales.AutoFitColumns();                             // as double-clicking the column edges
+await book.SaveAsync("sales.xlsx");
+```
+
+The widths come from the fonts' metrics (Calibri, Arial, Times New Roman and Verdana; Calibri for
+others), not from Excel, so they can be a few pixels wider than Excel's own. A sort refuses a range
+with merged cells or an array formula, as Excel does.
+
+## 29. Copy sheets and ranges
+
+`Workbook.CopySheet` copies a sheet as Move or Copy does: cells, formulas, styles, widths, heights,
+merged cells, view, print settings, protection, conditional formats, links, notes, comments,
+sparklines, pictures, charts and shapes, and its tables under new names (`Costs` becomes
+`Costs_2`); names local to the sheet, such as its print area, are copied for the copy. From an
+opened file the copy also takes the sheet's own conditional formats, data validation, links inside
+the workbook and print settings. `CopyRange` copies cells to another place on the same or another
+sheet as Copy and Paste does, with the merged cells and conditional formats inside the range.
+
+<!-- example: copy -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Budget").IsSuccess(out Worksheet? budget) == false)
+{
+    return;
+}
+
+// A copy with everything the sheet has, last in the workbook: Move or Copy, Create a copy.
+if (book.CopySheet(budget, "Budget 2028").IsFailure(out error, out _, out Worksheet? next) == true)
+{
+    Console.WriteLine(error);                       // the name is taken, or the sheet holds a pivot table
+
+    return;
+}
+
+// Copy and Paste: relative references move with the cells, absolute ones stay.
+Result pasted = next.CopyRange("A1:B4", next, "D1");
+next["B2"] = 2600;
+await book.RecalculateAsync();
+await book.SaveAsync("budget.xlsx");
+```
+
+A sheet with a pivot table or a slicer, or from a file pictures, charts, shapes, tables, form
+controls or links to web pages, cannot be copied yet: `CopySheet` says so with `Invalid`.
+
+## 30. CSV files
+
+`ImportCsvAsync` reads a CSV file into a sheet as Excel's From Text/CSV does: quoted fields may hold
+the separator, quotes and line breaks, and with `CsvOptions.DetectTypes` (on unless turned off)
+numbers, percentages, dates and TRUE/FALSE become values. A field that would lose something as a
+number (a leading zero, more than 15 digits) stays text, and a field starting with `=` is never a
+formula. `ExportCsvAsync` writes the sheet, with the culture's list separator unless one is given,
+UTF-8 with a byte order mark so that Excel reads it, and `EscapeFormulas` against CSV injection.
+
+<!-- example: csv -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Customers").IsFailure(out string? error, out _, out Worksheet? customers) == true)
+{
+    Console.WriteLine(error);
+
+    return;
+}
+
+// The separator is found from the first line; numbers and dates are read in the culture given.
+CsvOptions swedish = new() { Culture = CultureInfo.GetCultureInfo("sv-SE") };
+
+if ((await customers.ImportCsvAsync("customers.csv", swedish)).IsFailure(out error, out _) == true)
+{
+    Console.WriteLine(error);                       // NotFound, or a field longer than a cell holds
+
+    return;
+}
+
+Console.WriteLine(customers["C2"].Value);           // 1200.5, a number
+Result written = await customers.ExportCsvAsync("customers-copy.csv", new CsvOptions { Delimiter = ',', Culture = CultureInfo.InvariantCulture, EscapeFormulas = true });
+```
+
+## 31. Comments
+
+A `Comment` is Excel 365's comment: a thread with replies, an author on each and a resolved state
+(`Done`), next to the older notes. `AddComment` works on both writers; `Comments` lists the threads,
+the file's included, and a cell has a note or a comment. Excel before 365 shows a thread as a note
+with the whole conversation in it, as Excel itself writes it.
+
+<!-- example: comments -->
+```csharp
+Comment thread = new("Ada Lindqvist", "Does this include the March invoices?")
+{
+    Replies = [new CommentReply("Bo Ek", "Yes, all of them."), new CommentReply("Ada Lindqvist", "Thanks!")],
+};
+
+if (report.AddComment("B5", thread).IsFailure(out string? error, out _) == true)
+{
+    Console.WriteLine(error);                       // the cell already has a comment or a note
+
+    return;
+}
+
+foreach (CommentInfo comment in report.Comments)
+{
+    Console.WriteLine($"{comment.Cell}: {comment.Comment.Author} – {comment.Comment.Text} ({comment.Comment.Replies.Count} replies)");
+}
+
+await book.SaveAsync("report.xlsx");
+```
+
+## 32. Passwords
+
+`Workbook.Protection` locks the structure of the workbook (no sheets added, removed, renamed or
+moved), as Review, Protect Workbook does; `XlsxWriter.Protection` does it for the streaming writer.
+`Workbook.Password` encrypts the saved file as Excel 365 does (Agile Encryption: AES-256, SHA-512,
+100 000 rounds), so that it cannot be opened without the password; `OpenAsync(path, password)`
+opens such a file and keeps the password for the next save. Without a password the file gives
+`KalkylErrorKind.PasswordProtected`, and a wrong one `Forbidden`.
+
+<!-- example: passwords -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+if (opened.IsFailure(out string? error, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+WorkbookProtection structure = new() { Password = "structure" };   // no sheets added, removed or renamed
+
+book.Protection = structure;
+book.Password = "open sesame";                      // the file is encrypted: Excel asks for this to open it
+await book.SaveAsync("budget-locked.xlsx");
+
+Result<Workbook> locked = await Workbook.OpenAsync("budget-locked.xlsx");
+Console.WriteLine(locked.ErrorKind());              // PasswordProtected
+
+Result<Workbook> unlocked = await Workbook.OpenAsync("budget-locked.xlsx", "open sesame");
+
+if (unlocked.IsFailure(out error, out _, out Workbook? again) == true)
+{
+    Console.WriteLine(error);                       // Forbidden for a wrong password
+
+    return;
+}
+
+again.Password = null;                              // saved without a password from now on
+```
+
+Encryption needs the whole package in memory, so it is in the document model only. Files encrypted
+with the older Standard encryption (Excel 2007) or a certificate are refused with `Invalid`.
+
 ## The API at a glance
 
 | Type | What it is | Scenario |
@@ -1382,12 +1804,13 @@ the Values field on rows, and timelines are not supported; files that have them 
 | `XlsxReader`, `SheetReader`, `SheetInfo`, `SheetVisibility` | Streaming reader: `OpenAsync(path or stream, limits)`, `Sheets` (`Name`, `Index`, `Visibility`: `Visible`, `Hidden`, `VeryHidden`), `Sheet(name or index)`, `ReadRowsAsync`, `Uses1904Dates`. | 6 |
 | `Row` | One row: `Index`, `Cells`, `ColumnCount`, `IsEmpty`, `row[column]`, `TryGetText`, `TryGetNumber`, `TryGetBool`, `TryGetDate`. | 6 |
 | `KalkylLimits` | `Default`, `Unlimited` and `with { MaxUncompressedBytes, MaxCells, MaxSharedStrings, MaxArrayCells, StrictZip }`. | 7 |
-| `KalkylError`, `KalkylErrorKind` | `ErrorKind()` on a result or exception: `NotFound`, `NotXlsx`, `Damaged`, `TooLarge`, `Inaccessible`, `Unknown`. | 7 |
+| `KalkylError`, `KalkylErrorKind` | `ErrorKind()` on a result or exception: `NotFound`, `NotXlsx`, `Damaged`, `TooLarge`, `Inaccessible`, `PasswordProtected`, `Unknown`. | 7, 32 |
 | `CellValue`, `CellKind` | A value: `Text`, `Number`, `Bool`, `Date`, `Error` or `Empty`, with `TryGet…`. | 8 |
 | `Cell`, `Style`, `HorizontalAlignment`, `VerticalAlignment` | A value with a formula and a style. `Style` has `Bold`, `Italic`, `Underline`, `FontColor`, `FontSize`, `FontName`, `Background`, `NumberFormat`, `Horizontal` (`General`, `Left`, `Center`, `Right`, `Justify`), `Vertical` (`Bottom`, `Center`, `Top`) and `WrapText`. | 9 |
 | `CellAddress`, `CellRange` | A cell and a block of cells, 0-based, with Excel's notation in `Parse` and `ToString`. | 10 |
-| `Workbook`, `Worksheet` | The document model: `Create`, `OpenAsync`, `AddSheet`, `RemoveSheet`, `Sheet`, `Sheets`, `SaveAsync`; per sheet `Rename`, `sheet[row, column]`, `sheet["C2"]`, `SetValue`, `SetFormula`, `Clear`, `Rows`, `RowCount`, `ColumnCount`, widths, panes, `View`, `AutoFilter` and `Visibility`, and the same `Add…` methods as `SheetWriter`. | 11–13, 22 |
+| `Workbook`, `Worksheet` | The document model: `Create`, `OpenAsync`, `AddSheet`, `CopySheet`, `RemoveSheet`, `Sheet`, `Sheets`, `SaveAsync`; per sheet `Rename`, `sheet[row, column]`, `sheet["C2"]`, `SetValue`, `SetFormula`, `Clear`, `Rows`, `RowCount`, `ColumnCount`, widths, panes, `View`, `AutoFilter` and `Visibility`, and the same `Add…` methods as `SheetWriter`. | 11–13, 22 |
 | `Fx`, `FxValue`, `FxNumber`, `FxText`, `FxLogical`, `FxReference`, `FxAny`, `FxLambda` | Formulas built in C#: a method for each of the 409 functions (`Fx.Sum`, `Fx.SumIfs`, `Fx.XLookup` …), `Fx.Ref("B2:B9")` with `On`, `Absolute`, `Spill`, Excel's operators, `Fx.Lambda` and `Fx.Let` with C# lambdas, `FxLambda.Sum` for GROUPBY; `Cell.FromFormula(FxValue)`, `Workbook.Evaluate(FxValue)`, `ConditionalFormat.WhenFormula(FxLogical, …)`. | 14 |
+| KALK010, KALK011, KALK012, Build the formula with Fx | The analyzer and the refactoring that ship with the package: formulas written as constant text are checked against the functions the engine knows and their numbers of arguments, and can be turned into Fx. | 14 |
 | `RecalculationScope`, `RecalculationReport` | `RecalculateAsync(Changed or All)` and what it found; `Workbook.Evaluate`, `Culture`, `Uses1904Dates`, `Limits`. | 14 |
 | `Chart`, `ChartSeries`, `ChartType`, `LegendPosition` | `AddChart` on both writers, over cells or at `DrawingBounds`. Per chart `Title`, `Stacked`, axis titles, `Legend` (`None`, `Right`, `Bottom`, `Top`, `Left`), `HoleSize`, `FirstSliceAngle`, `GapWidth`, `Overlap`, `VaryColors`, `RoundedCorners`, `Background`, `PlotBackground`, `Border`, fonts and axes; per series `Type` (combination charts), `SecondaryAxis`, `Fill`, `Outline`, `Shadow`, `PointColors`, `Smooth`, `Marker`, `MarkerSize` and `DataLabels`. | 15, 21 |
 | `ChartAxis`, `DataLabels`, `DataLabelPosition`, `MarkerStyle` (Avig.OpenXml.Drawing) | Chart styling: axes (`Visible`, `Gridlines`, `Minimum`, `Maximum`, `MajorUnit`, `NumberFormat`, `Font`), labels (`ShowValue`, `ShowPercent`, `ShowCategory`, `ShowSeriesName`, `Position`, `NumberFormat`, `Font`), markers (`None`, `Circle`, `Square`, `Diamond`, `Triangle`, `X`, `Star`, `Dash`, `Dot`, `Plus`). | 21 |
@@ -1403,6 +1826,17 @@ the Values field on rows, and timelines are not supported; files that have them 
 | `PivotTable`, `PivotValue`, `PivotAggregation`, `PivotLayout` | `Worksheet.AddPivotTable(table, topLeft)`: `Rows`, `Columns`, `Filters`, `Values` (`Sum`, `Count`, `Average`, `Min`, `Max`, with `Name` and `NumberFormat`), `Layout` (`Compact`, `Outline`, `Tabular`), `GrandTotalRow`, `GrandTotalColumn`, `Style`. Document model only. | 23 |
 | `Slicer` | `Worksheet.AddSlicer(slicer, area)`: `Field`, `PivotTables`, `Selected`, `Caption`, `ShowCaption`, `Style`, `Columns`, `ItemHeight`, `Name`. | 23 |
 | `PivotTableInfo`, `PivotCacheInfo` | `Workbook.PivotTables` and `PivotCaches`: what the workbook has (`Name`, `Sheet`, `Location`, `CacheId`; `Source`, `Fields`, `RecordCount`, `RefreshOnLoad`); `RefreshPivotTablesOnOpen`. | 23 |
+| `Table`, `TableStyle`, `TotalsFunction`, `TableInfo`, `FxTable` | `Worksheet.AddTable(table, range)`: `Style`, `HeaderRow`, `FilterButtons`, `BandedRows`, `BandedColumns`, `FirstColumn`, `LastColumn`, `Totals` (`Sum`, `Average`, `Count`, `CountNumbers`, `Max`, `Min`, `StandardDeviation`, `Variance`), `TotalsLabel`; `Workbook.Tables`; `Fx.Table(name)` with `[column]`, `Columns`, `ThisRow`, `Header`, `Total`, `All`, `Headers`, `Totals`, and `Fx.Name(name)` for defined names. Document model only. | 24 |
+| `Sparklines`, `SparklineType`, `SparklineEmptyCells`, `SparklineScale` | `Worksheet.AddSparklines(sparklines, location)` and `SheetWriter.AddSparklines`: `Line`, `Column`, `WinLoss`; `ShowMarkers`, `ShowHigh`, `ShowLow`, `ShowFirst`, `ShowLast`, `ShowNegative`, `ShowAxis`, `ShowHidden`, a colour for each, `LineWeight`, `EmptyCells`, `MinimumScale`/`MaximumScale`, `Minimum`/`Maximum`. | 25 |
+| `RowOptions` | `Worksheet.SetRowHeight`, `SetRowHidden`, `SetColumnHidden`, `GroupRows`, `GroupColumns`, `UngroupRows`, `UngroupColumns` and their getters; `InsertRows`, `DeleteRows`, `InsertColumns`, `DeleteColumns`; `SheetWriter.WriteRowAsync(cells, RowOptions)` (`Height`, `Hidden`, `OutlineLevel`, `Collapsed`), `SetColumnHidden`, `GroupColumns`. | 26 |
+| `Note`, `NoteInfo` | `Worksheet.AddNote(cell, note)` and `SheetWriter.AddNote`: `Text`, `Author`, `Visible`; `Worksheet.Notes`. | 26 |
+| `PageSetup`, `PageOrientation`, `PaperSize`, `PageMargins`, `HeaderFooter` | `Worksheet.PageSetup` and `SheetWriter.SetPageSetup`: `Orientation`, `Paper`, `Scale`, `FitToWidth`, `FitToHeight`, `Margins` (`Normal`, `Wide`, `Narrow`, `FromCentimeters`), `CenterHorizontally`, `CenterVertically`, `PrintGridlines`, `PrintHeadings`, `Header`, `Footer`, `PrintArea`, `RepeatRows`, `RepeatColumns`, `RowBreaks`, `ColumnBreaks`. | 27 |
+| `SheetProtection` | `Worksheet.Protection` and `SheetWriter.Protect`: `Password` and what the user may do (`FormatCells`, `InsertRows`, `Sort`, `AutoFilter` …, `SelectLockedCells`, `SelectUnlockedCells`); `Style.Unlocked`, `Style.HideFormula`, `Cell.Unlock()`. | 27 |
+| `SortKey`, `FilterCriteria`, `FilterOperator` | `Worksheet.Sort(range, keys)` (`Column`, `Descending`), `Filter(column, criteria)` with `FilterCriteria.Values(…)` or `Where(operator, value)` (`Equal`, `NotEqual`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`), `ClearFilters`; `AutoFitColumns` and `SheetWriter.FitWidth`; `MergeCells`, `UnmergeCells`, `MergedCells` (merging on both writers). | 28 |
+| `Workbook.CopySheet`, `Worksheet.CopyRange` | A copy of a sheet, last in the workbook; cells copied to a place on the same or another sheet. | 29 |
+| `CsvOptions` | `Worksheet.ImportCsvAsync(path or stream, options)` and `ExportCsvAsync`: `Delimiter`, `Culture`, `DetectTypes`, `Encoding`, `Start`, `EscapeFormulas`. | 30 |
+| `Comment`, `CommentReply`, `CommentInfo` | `Worksheet.AddComment(cell, comment)` and `SheetWriter.AddComment`: `Author`, `Text`, `Date`, `Done`, `Replies`; `Worksheet.Comments`. | 31 |
+| `WorkbookProtection` | `Workbook.Protection` and `XlsxWriter.Protection`: `Password`, `LockStructure`, `LockWindows`; `Workbook.Password` and `OpenAsync(path or stream, password)` for an encrypted file. | 32 |
 
 ## What goes wrong, and how you hear about it
 
@@ -1411,7 +1845,8 @@ the Values field on rows, and timelines are not supported; files that have them 
 | File or folder missing, sheet not found, a chart series on a sheet that does not exist, a pivot field, table or slicer item that does not exist | `NotFound` |
 | No permission | `Forbidden` |
 | File locked by another program, sheet name taken, a pivot table name taken or a pivot table over another | `Conflict` |
-| Not an .xlsx, an old .xls, password-protected, damaged, bad sheet name, bad cell when mapping, a picture that is not PNG, JPEG or GIF | `Invalid` |
+| Not an .xlsx, an old .xls, password-protected without a password, damaged, bad sheet name, bad cell when mapping, a picture that is not PNG, JPEG or GIF | `Invalid` |
+| A wrong password | `Forbidden` |
 | A sheet damaged half-way through a stream, a drawing damaged when something is added to it | `InvalidDataException` |
 | Calling something in the wrong order, values Excel cannot store, a rule style Excel does not allow | `InvalidOperationException`, `ArgumentException` |
 | A file past one of the limits | `Invalid` |
@@ -1419,8 +1854,8 @@ the Values field on rows, and timelines are not supported; files that have them 
 | A cancelled or timed-out call | `OperationCanceledException` |
 
 `ErrorKind()` on a `Result`, a `Result<T>` or an exception gives `NotFound`, `NotXlsx` (an .xls,
-a password-protected file, a CSV), `Damaged`, `TooLarge` (past a `KalkylLimits` value),
-`Inaccessible` (another program holds the file) or `Unknown`.
+a CSV), `Damaged`, `TooLarge` (past a `KalkylLimits` value), `Inaccessible` (another program holds
+the file), `PasswordProtected` (no password or the wrong one) or `Unknown`.
 
 ## Files from outside
 

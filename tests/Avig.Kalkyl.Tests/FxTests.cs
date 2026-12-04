@@ -35,6 +35,7 @@ public class FxTests
 
         // Run tools/Avig.Kalkyl.FxGen after changing Fx/functions.txt.
         Assert.Equal(FxGenerator.Generate(table), generated);
+        Assert.Equal(FxGenerator.GenerateFormulaTable(table), File.ReadAllText(Path.Combine(Root(), FxGenerator.FormulaTablePath)));
     }
 
     [Fact]
@@ -55,8 +56,6 @@ public class FxTests
                 {
                     problems.Add(function.Name + ": no hand-written method " + function.Method);
                 }
-
-                continue;
             }
 
             if (function.MinArguments != definition.MinArguments || function.MaxArguments != definition.MaxArguments)

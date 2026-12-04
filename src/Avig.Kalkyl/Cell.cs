@@ -262,6 +262,13 @@ public readonly struct Cell : IEquatable<Cell>
         return WithStyle(Style with { WrapText = true });
     }
 
+    /// <summary>Returns a copy that can be changed when the sheet is protected.</summary>
+    /// <returns>The cell, unlocked.</returns>
+    public Cell Unlock()
+    {
+        return WithStyle(Style with { Unlocked = true });
+    }
+
     /// <inheritdoc/>
     public override string ToString()
     {

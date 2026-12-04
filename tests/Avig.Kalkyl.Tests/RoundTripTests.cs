@@ -65,6 +65,7 @@ public class RoundTripTests
             await customers.WriteRowAsync([Cell.Of("Arial 14").Font("Arial").FontSize(14), true, CellValue.Error("#N/A"), Cell.FromFormula("A1&\"!\"")]);
             customers.AddConditionalFormat("C2:C4", ConditionalFormat.WhenCell(ComparisonOperator.LessThan, 0, new Style { FontColor = "#9C0006", Background = "#FFC7CE", NumberFormat = "0.0" }));
             customers.AddConditionalFormat("C2:C4", ConditionalFormat.IconSet(IconSetKind.ThreeArrows));
+            Assert.True(customers.AddSparklines(new Sparklines(SparklineType.Column, "C2:C4") { ShowNegative = true, Maximum = 2000 }, "D2").IsSuccess(out _, out _));
             Assert.True(customers.AddChart(new Chart(ChartType.Column) { Title = "Belopp", Series = [new ChartSeries("Belopp", "C2:C3", "A2:A3")] }, "F2:L16").IsSuccess(out _, out _));
             customers.AddPicture(DrawingTests.PngPicture(), "N2");
             customers.AddHyperlink("A2", Hyperlink.ToUrl("https://example.com/"));
@@ -106,6 +107,19 @@ public class RoundTripTests
 
             SheetWriter third = await TestFiles.AddSheetAsync(writer, "Tredje");
             third.FreezePanes(0, 3);
+
+            SheetWriter fourth = await TestFiles.AddSheetAsync(writer, "Fjärde");
+            fourth.GroupColumns(1, 2, collapsed: true);
+            fourth.SetColumnHidden(4);
+            fourth.SetPageSetup(new PageSetup { Orientation = PageOrientation.Landscape, Paper = PaperSize.A4, FitToWidth = 1, FitToHeight = 0, CenterVertically = true, Header = new HeaderFooter(HeaderFooter.SheetName), PrintArea = "A1:C3", RepeatRows = "1:1", RepeatColumns = "A:A", RowBreaks = [2], ColumnBreaks = [1] });
+            fourth.Protect(new SheetProtection { Password = "x", Sort = true });
+            await fourth.WriteRowAsync(["Rubrik", Cell.Of(1).Unlock()], new RowOptions { Height = 24 });
+            await fourth.WriteRowAsync(["Del"], new RowOptions { OutlineLevel = 1, Hidden = true });
+            await fourth.WriteRowAsync(["Summa"], new RowOptions { Collapsed = true });
+            Assert.True(fourth.AddNote("A1", new Note("Anteckning") { Author = "Test" }).IsSuccess(out _, out _));
+            Assert.True(fourth.AddComment("B3", new Comment("Granskare", "Stämmer summan?") { Replies = [new CommentReply("Skribent", "Ja")] }).IsSuccess(out _, out _));
+            Assert.True(fourth.MergeCells("D1:F2").IsSuccess(out _, out _));
+            writer.Protection = new WorkbookProtection { Password = "y" };
         });
 
         List<string> problems = TestFiles.Validate(file);

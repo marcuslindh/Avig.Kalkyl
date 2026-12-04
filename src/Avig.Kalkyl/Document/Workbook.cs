@@ -33,6 +33,8 @@ public sealed class Workbook
 {
     private readonly List<Worksheet> sheets = [];
     private readonly HashSet<(Worksheet Sheet, int Row, int Column)> changedCells = [];
+    private WorkbookProtection? protection;
+    private string? password;
 
     private Workbook(byte[]? package, StyleTable styles, bool uses1904Dates, string? workbookPath)
     {
@@ -41,6 +43,7 @@ public sealed class Workbook
         Uses1904Dates = uses1904Dates;
         WorkbookPath = workbookPath;
         Pivots = new PivotRegistry(this);
+        TableList = new TableRegistry(this);
     }
 
     /// <summary>The worksheets, in tab order.</summary>
@@ -84,6 +87,23 @@ public sealed class Workbook
 
     /// <summary>The pivot tables and slicers: those the file had and those added.</summary>
     internal PivotRegistry Pivots { get; }
+
+    /// <summary>The tables added with <see cref="Worksheet.AddTable(Table, CellRange)"/>.</summary>
+    internal TableRegistry TableList { get; }
+
+    /// <summary>
+    /// The Excel tables: those the file had when it was opened and those added with
+    /// <see cref="Worksheet.AddTable(Table, CellRange)"/>, by name.
+    /// </summary>
+    public IReadOnlyList<TableInfo> Tables
+    {
+        get
+        {
+            TableList.Refresh();
+
+            return [.. Pivots.Loaded.TableDefinitions.Values.OrderBy(table => table.Name, StringComparer.OrdinalIgnoreCase).Select(table => new TableInfo(table.Name, table.Sheet.Name, table.Range, table.Columns))];
+        }
+    }
 
     /// <summary>
     /// The pivot tables: those the file had when it was opened, then those added with
@@ -139,6 +159,24 @@ public sealed class Workbook
     /// it may ask about. False when the workbook is opened, whatever the file says.
     /// </summary>
     public bool RefreshPivotTablesOnOpen { get; set; }
+
+    /// <summary>True once <see cref="Protection"/> was set: the file's own workbookProtection is replaced.</summary>
+    internal bool ProtectionChanged { get; private set; }
+
+    /// <summary>
+    /// Protects the workbook's structure, as Review, Protect Workbook does, or takes the protection
+    /// away with null. Null until set; an opened file keeps its own protection until this is set.
+    /// </summary>
+    public WorkbookProtection? Protection
+    {
+        get => protection;
+        set
+        {
+            protection = value;
+            ProtectionChanged = true;
+            MarkChanged();
+        }
+    }
 
     /// <summary>Cells set since the last recalculation. Read and cleared by the formula engine.</summary>
     internal HashSet<(Worksheet Sheet, int Row, int Column)> ChangedCells => changedCells;
@@ -211,6 +249,68 @@ public sealed class Workbook
         return OpenAsync(input, KalkylLimits.Default, cancellationToken);
     }
 
+    /// <summary>
+    /// Opens a file protected with a password (File, Info, Protect Workbook, Encrypt with Password in
+    /// Excel). The password is kept in <see cref="Password"/>, so the workbook is saved with it again.
+    /// A file without a password opens as well.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="password">The password.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>As <see cref="OpenAsync(string, CancellationToken)"/>, and Forbidden when the password is wrong (<see cref="KalkylErrorKind.PasswordProtected"/>).</returns>
+    public static async Task<Result<Workbook>> OpenAsync(string path, string password, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(password);
+        FileStream stream;
+
+        try
+        {
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+        }
+        catch (FileNotFoundException)
+        {
+            return Result<Workbook>.NotFound($"'{path}' does not exist.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return Result<Workbook>.NotFound($"The folder for '{path}' does not exist.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Result<Workbook>.Forbidden($"'{path}' may not be read.");
+        }
+        catch (IOException exception)
+        {
+            return Result<Workbook>.Conflict($"'{path}' could not be opened: {exception.Message}");
+        }
+
+        await using (stream)
+        {
+            return await OpenAsync(stream, password, cancellationToken);
+        }
+    }
+
+    /// <summary>As <see cref="OpenAsync(string, string, CancellationToken)"/>, from a stream.</summary>
+    /// <param name="input">The stream. It is not closed.</param>
+    /// <param name="password">The password.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The workbook; Forbidden when the password is wrong, Invalid when the content is not an .xlsx workbook.</returns>
+    public static async Task<Result<Workbook>> OpenAsync(Stream input, string password, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(password);
+        KalkylLimits limits = KalkylLimits.Default;
+        using MemoryStream copy = new();
+
+        if (await XlsxReader.CopyLimitedAsync(input, copy, limits.MaxUncompressedBytes, cancellationToken) == false)
+        {
+            return Result<Workbook>.Invalid($"The stream is longer than {limits.MaxUncompressedBytes:N0} bytes, the limit set in KalkylLimits.MaxUncompressedBytes.");
+        }
+
+        return await OpenBytesAsync(copy.ToArray(), limits, cancellationToken, password);
+    }
+
     /// <summary>Reads a workbook from a stream, with limits on how much it may unpack to and how many cells it may hold.</summary>
     /// <param name="input">The stream. It is not closed.</param>
     /// <param name="limits">The limits; <see cref="KalkylLimits.Default"/> unless the content is trusted. Kept in <see cref="Limits"/>.</param>
@@ -252,6 +352,48 @@ public sealed class Workbook
         sheets.Add(added);
 
         return added;
+    }
+
+    /// <summary>
+    /// Copies a sheet, as Move or Copy with Create a copy does, and puts the copy last: its cells,
+    /// formulas, styles, column widths, row heights, merged cells, view, print settings, protection,
+    /// conditional formats, links, notes, sparklines, pictures, charts and shapes, and its tables under
+    /// new names (Table1 becomes Table1_2). Names local to the sheet are copied for the copy. A chart
+    /// keeps pointing where its series point. From an opened file the copy also takes the sheet's own
+    /// conditional formats, data validation, links inside the workbook, protection and print settings.
+    /// </summary>
+    /// <param name="source">The sheet to copy; one of this workbook's.</param>
+    /// <param name="name">The copy's name; the same rules as <see cref="AddSheet"/>.</param>
+    /// <returns>
+    /// The copy; Invalid or Conflict for a name as <see cref="AddSheet"/>, and Invalid when the sheet
+    /// holds what cannot be copied yet: a pivot table or a slicer, or from the file pictures, charts,
+    /// shapes, tables, form controls or links to web pages and files.
+    /// </returns>
+    public Result<Worksheet> CopySheet(Worksheet source, string name)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        if (ReferenceEquals(source.Workbook, this) == false || sheets.Contains(source) == false)
+        {
+            throw new ArgumentException("The sheet is not one of this workbook's.", nameof(source));
+        }
+
+        if (source.CopyBlocker() is { Length: > 0 } blocker)
+        {
+            return Result<Worksheet>.Invalid($"'{source.Name}' cannot be copied: {blocker}.");
+        }
+
+        Result<Worksheet> added = AddSheet(name);
+
+        if (added.IsSuccess(out Worksheet? copy) == false)
+        {
+            return added;
+        }
+
+        source.CopyInto(copy);
+        MarkChanged();
+
+        return copy;
     }
 
     /// <summary>Gets a worksheet by name, without regard to case.</summary>
@@ -317,6 +459,53 @@ public sealed class Workbook
         return Result.Success();
     }
 
+    /// <summary>The package inside a compound file: decrypted with the password, or a result that says why not.</summary>
+    private static Result<byte[]> Decrypted(byte[] bytes, KalkylLimits limits, string? password)
+    {
+        if (password is null)
+        {
+            Dictionary<string, byte[]> streams;
+
+            // Without a password the question is only whether the file is encrypted; anything else is not an .xlsx.
+            try
+            {
+                streams = CompoundFile.Read(bytes, limits.MaxUncompressedBytes);
+            }
+            catch (InvalidDataException)
+            {
+                streams = [];
+            }
+
+            if (streams.ContainsKey("EncryptionInfo") == true)
+            {
+                return Result<byte[]>.Invalid($"{KalkylError.PasswordPrefix}. Open it with Workbook.OpenAsync and the password.");
+            }
+
+            return Result<byte[]>.Invalid("The file is not an .xlsx workbook. It is an old .xls workbook, which cannot be read; save it as .xlsx in Excel.");
+        }
+
+        return AgileEncryption.Decrypt(bytes, password, limits.MaxUncompressedBytes);
+    }
+
+    /// <summary>
+    /// The password the workbook is saved with, encrypted as Excel 365 encrypts it (AES-256, SHA-512,
+    /// 100 000 rounds); null to save it without one. Set when a file is opened with its password.
+    /// Excel asks for it when the file is opened; without it the file cannot be read at all.
+    /// </summary>
+    public string? Password
+    {
+        get => password;
+        set
+        {
+            if (value is not null && (value.Length == 0 || value.Length > 255))
+            {
+                throw new ArgumentException("A password holds 1 to 255 characters.", nameof(value));
+            }
+
+            password = value;
+        }
+    }
+
     /// <summary>Saves to a stream.</summary>
     /// <param name="output">The stream. It is not closed.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -324,7 +513,17 @@ public sealed class Workbook
     public async Task SaveAsync(Stream output, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(output);
-        await DocumentSaver.SaveAsync(this, output, cancellationToken);
+
+        if (password is null)
+        {
+            await DocumentSaver.SaveAsync(this, output, cancellationToken);
+
+            return;
+        }
+
+        using MemoryStream package = new();
+        await DocumentSaver.SaveAsync(this, package, cancellationToken);
+        await output.WriteAsync(AgileEncryption.Encrypt(package.ToArray(), password), cancellationToken);
     }
 
     /// <summary>
@@ -343,6 +542,7 @@ public sealed class Workbook
     public async Task<RecalculationReport> RecalculateAsync(RecalculationScope scope = RecalculationScope.Changed, CancellationToken cancellationToken = default)
     {
         DateTime now = Clock.GetLocalNow().DateTime;
+        TableList.Refresh();
         RenderPivotTables();
         RecalculationReport report = await Task.Run(() => Formulas.Recalculator.Run(this, scope, now, cancellationToken), cancellationToken);
 
@@ -628,6 +828,15 @@ public sealed class Workbook
     /// </summary>
     internal List<(string OldName, string? NewName, IReadOnlyList<string> Order)> SheetNameChanges { get; } = [];
 
+    /// <summary>The rows and columns inserted and deleted since the file was opened, in order, for what the save copies from the file.</summary>
+    internal List<(Worksheet Sheet, Formulas.FormulaMover.Change Change)> StructureChanges { get; } = [];
+
+    /// <summary>The changes with each sheet's name as it is now, which is how the save sees the file's formulas once renames are applied.</summary>
+    internal List<Formulas.FormulaMover.Change> CurrentStructureChanges()
+    {
+        return [.. StructureChanges.Where(pair => sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
+    }
+
     /// <summary>The workbook relationships of the opened file's sheets that were removed.</summary>
     internal HashSet<string> RemovedSheetRelationships { get; } = new(StringComparer.Ordinal);
 
@@ -714,6 +923,7 @@ public sealed class Workbook
 
         int index = sheet.Index;
         ChangeSheetReferences(sheet.Name, null);
+        TableList.RemoveSheet(sheet);
         sheets.Remove(sheet);
 
         for (int position = index; position < sheets.Count; position++)
@@ -819,8 +1029,37 @@ public sealed class Workbook
         return SheetList.Create(this, new HashSet<string>(StringComparer.Ordinal)).Slots.Select(slot => slot.Model?.Name ?? slot.Original!.Name);
     }
 
-    private static async Task<Result<Workbook>> OpenBytesAsync(byte[] bytes, KalkylLimits limits, CancellationToken cancellationToken)
+    private static async Task<Result<Workbook>> OpenBytesAsync(byte[] bytes, KalkylLimits limits, CancellationToken cancellationToken, string? password = null)
     {
+        // A password-protected workbook is a compound file around the encrypted package.
+        if (AgileEncryption.IsCompoundFile(bytes) == true)
+        {
+            Result<byte[]> decrypted;
+
+            try
+            {
+                decrypted = Decrypted(bytes, limits, password);
+            }
+            catch (InvalidDataException exception)
+            {
+                return Result<Workbook>.Invalid(KalkylError.Describe(exception));
+            }
+
+            if (decrypted.IsSuccess(out byte[]? package) == false)
+            {
+                return Result<Workbook>.Failure(decrypted.Error!, decrypted.Status);
+            }
+
+            Result<Workbook> decryptedBook = await OpenBytesAsync(package, limits, cancellationToken);
+
+            if (decryptedBook.IsSuccess(out Workbook? book) == true)
+            {
+                book.Password = password;
+            }
+
+            return decryptedBook;
+        }
+
         Result<XlsxReader> opened = await XlsxReader.OpenAsync(new MemoryStream(bytes, false), limits, false, cancellationToken);
 
         if (opened.IsSuccess(out XlsxReader? reader) == false)

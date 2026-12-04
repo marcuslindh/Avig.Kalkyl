@@ -681,6 +681,384 @@ public sealed class ReadmeExamples : IDisposable
     }
 
     [Fact]
+    public async Task Excel_tables()
+    {
+        #region example: tables
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Orders").IsFailure(out string? error, out _, out Worksheet? orders) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        orders["A1"] = "Region";
+        orders["B1"] = "Amount";
+        orders["C1"] = "Unit Price";
+        string[] regions = ["East", "West", "East", "North"];
+
+        for (int row = 1; row <= regions.Length; row++)
+        {
+            orders[row, 0] = regions[row - 1];
+            orders[row, 1] = row * 10;
+            orders[row, 2] = 2.5;
+        }
+
+        Table table = new("Orders") { Style = TableStyle.Medium9 };
+
+        table.Totals["Amount"] = TotalsFunction.Sum;            // a totals row under the data: SUBTOTAL(109,Orders[Amount])
+
+        if (orders.AddTable(table, "A1:C5").IsFailure(out error, out _) == true)
+        {
+            Console.WriteLine(error);                           // a name taken, an overlap, a heading that is a formula …
+
+            return;
+        }
+
+        FxTable sales = Fx.Table("Orders");
+        orders["E1"] = Fx.SumIfs(sales["Amount"], sales["Region"], "East");     // SUMIFS(Orders[Amount],Orders[Region],"East")
+        orders["E2"] = Fx.Sum(sales["Unit Price"] * sales["Amount"]);           // Orders[Unit Price]: escaped as Excel writes it
+        orders["D2"] = sales.ThisRow("Amount") * 2;                             // Orders[[#This Row],[Amount]], Excel's [@Amount]
+        orders["F1"] = Cell.FromFormula("=COUNTA(Orders[Region])");             // as text, the same reference
+
+        await book.RecalculateAsync();
+        Console.WriteLine($"{orders["B6"].Value} {orders["E1"].Value} {orders["E2"].Value}");   // 100 40 250
+
+        foreach (TableInfo info in book.Tables)
+        {
+            Console.WriteLine($"{info.Name} on {info.Sheet} at {info.Range}: {string.Join(", ", info.Columns)}");   // Orders on Orders at A1:C6: Region, Amount, Unit Price
+        }
+
+        await book.SaveAsync("orders.xlsx");
+        #endregion
+
+        Assert.Equal((CellValue)100, orders["B6"].Value);
+        Assert.Equal((CellValue)"Total", orders["A6"].Value);
+        Assert.Equal((CellValue)40, orders["E1"].Value);
+        Assert.Equal((CellValue)250, orders["E2"].Value);
+        Assert.Equal((CellValue)20, orders["D2"].Value);
+        Assert.Equal((CellValue)4, orders["F1"].Value);
+        Assert.Equal("A1:C6", book.Tables.Single().Range.ToString());
+    }
+
+    [Fact]
+    public async Task Sparklines_in_cells()
+    {
+        #region example: sparklines
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sales) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        string[] regions = ["East", "West", "North"];
+
+        for (int row = 0; row < regions.Length; row++)
+        {
+            sales[row + 1, 0] = regions[row];
+
+            for (int month = 1; month <= 12; month++)
+            {
+                sales[row + 1, month] = (row + 1) * 10 + month % 4 - 2;
+            }
+        }
+
+        // One line per region in N2:N4, from the twelve months in B2:M4; the highest month in red.
+        Sparklines trends = new(SparklineType.Line, "B2:M4") { ShowHigh = true, ShowMarkers = true };
+
+        // One column chart per month under the table, all on the same scale.
+        Sparklines months = new(SparklineType.Column, "B2:M4") { MinimumScale = SparklineScale.Group, MaximumScale = SparklineScale.Group };
+
+        if (sales.AddSparklines(trends, "N2:N4").IsFailure(out error, out _) == true
+            || sales.AddSparklines(months, "B5:M5").IsFailure(out error, out _) == true)
+        {
+            Console.WriteLine(error);   // data that does not pair with the cells, a cell that has one already …
+
+            return;
+        }
+
+        await book.SaveAsync("sales-trends.xlsx");
+        #endregion
+
+        Assert.Equal(2, sales.Extras.Sparklines.Count);
+        Assert.Equal(12, sales.Extras.Sparklines[1].Items.Count);
+    }
+
+    [Fact]
+    public async Task Rows_columns_and_notes()
+    {
+        #region example: layout
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Budget").IsFailure(out string? error, out _, out Worksheet? budget) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        string[] items = ["Rent", "Power", "Phone", "Travel"];
+
+        for (int row = 0; row < items.Length; row++)
+        {
+            budget[row + 1, 0] = items[row];
+            budget[row + 1, 1] = (row + 1) * 1000;
+        }
+
+        budget["A6"] = "Total";
+        budget["B6"] = Fx.Sum(Fx.Ref("B2:B5"));
+        budget.SetRowHeight(0, 28);                         // points
+        budget.SetColumnWidth(0, 18);
+        budget.GroupRows(1, 4, collapsed: true);            // the items fold away under Total, as Data, Group does
+        budget.SetColumnHidden(2, true);
+
+        if (budget.AddNote("B6", new Note("Checked against the ledger") { Author = "Finance" }).IsFailure(out error, out _) == true)
+        {
+            Console.WriteLine(error);                       // a cell has one note
+
+            return;
+        }
+
+        // Insert a row among the items: the cells below move down, and SUM(B2:B5) grows to SUM(B2:B6).
+        if (budget.InsertRows(4).IsFailure(out error, out _) == true)
+        {
+            Console.WriteLine(error);                       // cells pushed off the sheet, or something that cannot move yet
+
+            return;
+        }
+
+        budget["A5"] = "Insurance";
+        budget["B5"] = 500;
+        await book.RecalculateAsync();
+        Console.WriteLine($"{budget["B7"].Formula} = {budget["B7"].Value}");   // SUM(B2:B6) = 10500
+        await book.SaveAsync("budget-layout.xlsx");
+        #endregion
+
+        Assert.Equal("SUM(B2:B6)", budget["B7"].Formula);
+        Assert.Equal((CellValue)10500, budget["B7"].Value);
+        Assert.Equal("B7", budget.Notes.Single().Cell.ToString());
+    }
+
+    [Fact]
+    public async Task Printing_and_protection()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? report));
+
+        #region example: printing
+        report.PageSetup = new PageSetup
+        {
+            Orientation = PageOrientation.Landscape,
+            Paper = PaperSize.A4,
+            FitToWidth = 1,                                 // every column on one page wide …
+            FitToHeight = 0,                                // … as many pages tall as it takes
+            Margins = PageMargins.Narrow,
+            PrintArea = "A1:H200",
+            RepeatRows = "1:2",                             // the headings on every page
+            RowBreaks = [100],                              // a new page at row 101
+            Header = new HeaderFooter(Center: HeaderFooter.Text("Sales & costs") + " " + HeaderFooter.SheetName),
+            Footer = new HeaderFooter(Right: "Page " + HeaderFooter.PageNumber + " of " + HeaderFooter.PageCount),
+        };
+
+        report["B3"] = Cell.Of(0).Unlock();                // the one cell users may change
+        report.Protection = new SheetProtection { Password = "change me", FormatColumns = true, Sort = true };
+
+        await book.SaveAsync("report.xlsx");
+        #endregion
+
+        Assert.True(report["B3"].Style.Unlocked);
+        Assert.Equal(PaperSize.A4, report.PageSetup!.Paper);
+    }
+
+    [Fact]
+    public async Task Fitting_merging_sorting_and_filtering()
+    {
+        #region example: sort-filter
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Sales").IsFailure(out string? error, out _, out Worksheet? sales) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        sales["A1"] = Cell.Of("Region").Bold();
+        sales["B1"] = Cell.Of("Representative").Bold();
+        sales["C1"] = Cell.Of("Amount").Bold();
+        (string Region, string Representative, double Amount)[] rows = [("North", "Ada Lindqvist", 1200), ("South", "Bo Ek", 950), ("North", "Cecilia Öberg-Hansson", 400), ("East", "Dan Berg", 1800)];
+
+        for (int row = 0; row < rows.Length; row++)
+        {
+            sales[row + 1, 0] = rows[row].Region;
+            sales[row + 1, 1] = rows[row].Representative;
+            sales[row + 1, 2] = Cell.Of(rows[row].Amount).NumberFormat("# ##0");
+        }
+
+        // By region A to Z, the largest amount first within a region; blank cells always go last, as in Excel.
+        Result sorted = sales.Sort("A2:C5", new SortKey(0), new SortKey(2, Descending: true));
+
+        sales["A6"] = Cell.Of("Total").Bold();
+        sales["C6"] = Fx.Sum(Fx.Ref("C2:C5"));
+        Result merged = sales.MergeCells("A6:B6");          // Invalid when it overlaps cells already merged
+        await book.RecalculateAsync();
+
+        // Show only the rows of 1 000 or more, as a filter button does; the others are hidden.
+        Result filtered = sales.Filter(2, FilterCriteria.Where(FilterOperator.GreaterThanOrEqual, 1000));
+        sales.AutoFitColumns();                             // as double-clicking the column edges
+        await book.SaveAsync("sales.xlsx");
+        #endregion
+
+        Assert.True(sorted.IsSuccess(out _, out _));
+        Assert.True(merged.IsSuccess(out _, out _));
+        Assert.True(filtered.IsSuccess(out _, out _));
+        Assert.Equal("East|North|North|South", string.Join("|", Enumerable.Range(1, 4).Select(row => sales[row, 0].Value.ToString())));
+        Assert.True(sales.IsRowHidden(3));
+        Assert.True(sales.GetColumnWidth(1) > 20);
+    }
+
+    [Fact]
+    public async Task Copying_sheets_and_ranges()
+    {
+        await CreateBudgetAsync("budget.xlsx");
+
+        #region example: copy
+        Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+        if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Budget").IsSuccess(out Worksheet? budget) == false)
+        {
+            return;
+        }
+
+        // A copy with everything the sheet has, last in the workbook: Move or Copy, Create a copy.
+        if (book.CopySheet(budget, "Budget 2028").IsFailure(out error, out _, out Worksheet? next) == true)
+        {
+            Console.WriteLine(error);                       // the name is taken, or the sheet holds a pivot table
+
+            return;
+        }
+
+        // Copy and Paste: relative references move with the cells, absolute ones stay.
+        Result pasted = next.CopyRange("A1:B4", next, "D1");
+        next["B2"] = 2600;
+        await book.RecalculateAsync();
+        await book.SaveAsync("budget.xlsx");
+        #endregion
+
+        Assert.True(pasted.IsSuccess(out _, out _));
+        Assert.Equal(2, book.Sheets.Count);
+        Assert.Equal(next["A1"].Value, next["D1"].Value);
+    }
+
+    [Fact]
+    public async Task Reading_and_writing_csv()
+    {
+        await File.WriteAllTextAsync("customers.csv", "Name;Since;Balance\nAda Lindqvist;2024-03-01;1200,50\n\"Ek; Bo\";2025-11-15;-30\n");
+
+        #region example: csv
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Customers").IsFailure(out string? error, out _, out Worksheet? customers) == true)
+        {
+            Console.WriteLine(error);
+
+            return;
+        }
+
+        // The separator is found from the first line; numbers and dates are read in the culture given.
+        CsvOptions swedish = new() { Culture = CultureInfo.GetCultureInfo("sv-SE") };
+
+        if ((await customers.ImportCsvAsync("customers.csv", swedish)).IsFailure(out error, out _) == true)
+        {
+            Console.WriteLine(error);                       // NotFound, or a field longer than a cell holds
+
+            return;
+        }
+
+        Console.WriteLine(customers["C2"].Value);           // 1200.5, a number
+        Result written = await customers.ExportCsvAsync("customers-copy.csv", new CsvOptions { Delimiter = ',', Culture = CultureInfo.InvariantCulture, EscapeFormulas = true });
+        #endregion
+
+        Assert.True(written.IsSuccess(out _, out _));
+        Assert.Equal((CellValue)1200.5, customers["C2"].Value);
+        Assert.Equal((CellValue)"Ek; Bo", customers["A3"].Value);
+        Assert.True(customers["B2"].TryGetDate(out _));
+    }
+
+    [Fact]
+    public async Task Comment_threads()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? report));
+        report["B5"] = 1600;
+
+        #region example: comments
+        Comment thread = new("Ada Lindqvist", "Does this include the March invoices?")
+        {
+            Replies = [new CommentReply("Bo Ek", "Yes, all of them."), new CommentReply("Ada Lindqvist", "Thanks!")],
+        };
+
+        if (report.AddComment("B5", thread).IsFailure(out string? error, out _) == true)
+        {
+            Console.WriteLine(error);                       // the cell already has a comment or a note
+
+            return;
+        }
+
+        foreach (CommentInfo comment in report.Comments)
+        {
+            Console.WriteLine($"{comment.Cell}: {comment.Comment.Author} – {comment.Comment.Text} ({comment.Comment.Replies.Count} replies)");
+        }
+
+        await book.SaveAsync("report.xlsx");
+        #endregion
+
+        Assert.Equal(2, report.Comments.Single().Comment.Replies.Count);
+    }
+
+    [Fact]
+    public async Task Passwords()
+    {
+        await CreateBudgetAsync("budget.xlsx");
+
+        #region example: passwords
+        Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+        if (opened.IsFailure(out string? error, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        WorkbookProtection structure = new() { Password = "structure" };   // no sheets added, removed or renamed
+
+        book.Protection = structure;
+        book.Password = "open sesame";                      // the file is encrypted: Excel asks for this to open it
+        await book.SaveAsync("budget-locked.xlsx");
+
+        Result<Workbook> locked = await Workbook.OpenAsync("budget-locked.xlsx");
+        Console.WriteLine(locked.ErrorKind());              // PasswordProtected
+
+        Result<Workbook> unlocked = await Workbook.OpenAsync("budget-locked.xlsx", "open sesame");
+
+        if (unlocked.IsFailure(out error, out _, out Workbook? again) == true)
+        {
+            Console.WriteLine(error);                       // Forbidden for a wrong password
+
+            return;
+        }
+
+        again.Password = null;                              // saved without a password from now on
+        #endregion
+
+        Assert.Equal(KalkylErrorKind.PasswordProtected, locked.ErrorKind());
+        Assert.NotNull(again);
+    }
+
+    [Fact]
     public async Task Renaming_and_removing_sheets()
     {
         await CreateBudgetAsync("budget.xlsx");

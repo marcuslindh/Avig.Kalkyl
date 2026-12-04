@@ -23,6 +23,9 @@ dotnet test Avig.Kalkyl.slnx
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- all --smoke
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- formula-sweep --smoke --iter 110000
 
+# Teckenbredderna för AutoFitColumns (Windows): skriver src/Avig.Kalkyl/Internal/FontMetrics.g.cs
+dotnet run --project tools/Avig.Kalkyl.FontGen
+
 # README-galleriet: skriver arbetsböckerna till artifacts/gallery och, med Excel, bilderna
 dotnet run --project samples/Avig.Kalkyl.Samples
 ```
@@ -95,11 +98,13 @@ vara verifierat genom sabotage (tabellen i README:n).
   sedan in den i README. `Every_README_example_is_code_that_runs_here` failar om de skiljer sig,
   och varje csharp-block i README måste vara ett sådant exempel. Ett nytt publikt API ska få ett
   scenario och en rad i README:s "The API at a glance".
-- **Diagram, bilder och villkorsstyrd formatering** samlas per blad i `SheetExtras`, som både
+- **Diagram, bilder, villkorsstyrd formatering och sparklines** samlas per blad i `SheetExtras`, som både
   `SheetWriter` och `Worksheet` använder, och skrivs av `DrawingXml`, `DrawingPackage` och
   `ConditionalFormatXml`. Ett blad har högst en ritning: i en öppnad fil läggs nya ankare till i
   den som finns, och nya regler läggs efter de befintliga med högre `priority`. Regelstilarna
-  blir `dxf`-poster i `StyleRegistry`. Strict OOXML får inga ritningar. Testerna finns i
+  blir `dxf`-poster i `StyleRegistry`. Sparklines skrivs av `SparklineXml` som x14-tillägget i bladets
+  `extLst` (i en öppnad fil i filens egen `sparklineGroups` om den finns); testerna finns i `SparklineTests.cs`.
+  Strict OOXML får inga ritningar. Testerna finns i
   `DrawingTests.cs`; Excel-checkfil 10–12 visar dem i riktiga Excel.
 - **DrawingML ligger i Avig.OpenXml** (namnrymden `Avig.OpenXml.Drawing`, delad med Avig.Ord och
   Avig.Bildspel): `Shape`, `ShapeKind`, `Fill`, `GradientStop`, `Outline`, `Shadow`, `TextFont`,
@@ -143,6 +148,50 @@ vara verifierat genom sabotage (tabellen i README:n).
   data, och ExcelCheck-fil 17–18 är instrumentpanelen. `RefreshPivotTablesOnOpen` sätter
   `refreshOnLoad` på filens egna cachedefinitioner när de kopieras. Strict OOXML får inga pivottabeller.
 
+- **Excel-tabeller** finns bara i dokumentmodellen. `TableRegistry` (`Workbook.TableList`) håller dem
+  som lagts till; varje tabell blir också en `TableDefinition` i `Pivots.Loaded.TableDefinitions` bredvid
+  filens egna, så att strukturerade referenser, pivottabellkällor och `Workbook.Tables` ser den direkt.
+  Rubrikerna läses om från cellerna i `RecalculateAsync`, `Workbook.Tables` och `SaveAsync` (`Refresh`).
+  `PivotPackage` skriver tabelldelarna (`TableXml`) och bladen får `tableParts` (i en öppnad fil läggs de
+  nya efter filens egna). Facit är vad Excel 365 sparar; testerna finns i `TableTests.cs`.
+
+- **Rader, kolumner, utskrift, skydd och anteckningar.** Kolumnernas inställningar ligger i `ColumnSet`
+  (delad av skrivaren och dokumentmodellen; en `<col>` utan bredd får Excels 9.140625, annars visar Excel
+  den som dold). Radernas höjd, dolt och nivå är attribut på `RowEntry`, och `sheetFormatPr` får de djupaste
+  nivåerna (Excel räknar fram dem själv om de saknas, så skrivaren skriver inte `sheetFormatPr`).
+  `PageSetupXml` skriver utskriftselementen och namnen `_xlnm.Print_Area`/`_xlnm.Print_Titles`; de ersätter
+  filens bara för ett blad där `PageSetup` satts. `ProtectionXml` skriver `sheetProtection` med Excels
+  SHA-512-hash (kontrollerad via COM med rätt och fel lösenord); `Style.Unlocked`/`HideFormula` blir
+  `<protection>` i `xf`. Anteckningar skrivs av `NotesXml` (comments-del och VML, `legacyDrawing`); i en
+  öppnad fil läggs nya till i filens egna delar (`PivotPackage.WriteNotesAsync`, `ReplacedPaths`). Excel
+  kan inte ändra sidinställningar via COM utan utskriftsspooler, men läser dem; facit är därför vad Excel
+  läser tillbaka. `InsertRows`/`DeleteRows`/`InsertColumns`/`DeleteColumns` (`WorksheetStructure.cs`) flyttar
+  celler, formler på alla blad (`FormulaMover`, facit 26 formler från Excel i `StructureTests`), namn,
+  tabeller, sammanslagningar, `SheetExtras` (också ritningarnas ankare) och utskriften. Varje ändring sparas i
+  `Workbook.StructureChanges`, och saveren flyttar det filen har utanför modellen med `StructureXml`: regler,
+  verifiering, länkar och x14-tillägg i bladdelen, comments och VML-ankare, trådar, ritningens ankare, tabelldelar,
+  diagrammens `c:f` och filens definierade namn (facit: Excel gjorde samma fyra ändringar på en fil med allt detta).
+  Det som inte kan flyttas säkert (pivotdata, data för diagram från `AddChart`, en radering som tar alla celler
+  under en bild, kolumner inuti en tabell från fil, utsnitt och äldre matrisformler från fil, bilder tillagda i en
+  fils ritning) ger `Invalid` med orsaken (`Blocker`).
+
+- **Kolumnbredd, sammanslagning, kopiering, CSV, sortering och filter.** `AutoFitColumns` mäter med
+  `FontMetrics` (linjära teckenbredder i `FontMetrics.g.cs` från `tools/Avig.Kalkyl.FontGen`; modellen är anpassad
+  mot Excels AutoFit via COM, `AutoFitTests`). Sammanslagningar ligger i `MergeSet` (båda skrivarna, filens läses in
+  och skrivs om när de ändrats). `CopySheet` och `CopyRange` (`WorksheetCopy.cs`) kopierar modellen; från en öppnad
+  fil tar kopian bladdelens egna element (`CopiedElements`, med namnbyten och flyttar efter kopieringen) och lokala
+  namn (`CopiedNames`), och vägrar det som inte kan kopieras (`CopyBlocker`). CSV finns i `WorksheetCsv.cs`; ett fält
+  som börjar med = blir aldrig en formel, och fält och rader som inte får plats avvisas medan de läses. `Sort` och
+  `Filter` (`WorksheetSort.cs`) följer Excels ordning och dolda rader (facit i `SortFilterTests`).
+
+- **Kommentarer, arbetsboksskydd och kryptering.** Trådade kommentarer skrivs av `ThreadedCommentsXml`: en
+  threadedComments-del per blad, en personlista och en anteckning per tråd med författaren `tc={id}` (som Excel);
+  läses in i `LoadedComments`, och de nya läggs i filens egna delar. `WorkbookProtection` blir `workbookProtection`
+  med samma SHA-512-hash som bladskyddet. `Workbook.Password` krypterar med `AgileEncryption` i en `CompoundFile`
+  (version 3, med DIFAT för stora filer); en krypterad fil öppnas genom `OpenBytesAsync`, så det dekrypterade paketet
+  går samma väg (strikt zip, gränser) som en vanlig fil. CFB-läsaren tål kedjor som loopar och pekar fel
+  (`EncryptionTests`). Facit för allt detta är Excel 365 via COM.
+
 - **Dynamiska matriser.** `Cell.Dynamic` skiljer en dynamisk formel (från `Cell.FromFormula`, eller
   med `cm` som pekar på XLDAPR i metadata.xml, `DynamicArrayMetadata`) från en äldre. Omräkningen
   spiller en matris in i "spökceller" (`CellEntry.SpillAnchor`, `Worksheet.Spills`), ger `#SPILL!`
@@ -171,6 +220,12 @@ vara verifierat genom sabotage (tabellen i README:n).
   tabellen** och generatorn köras: `FxTests` failar annars, både när filen inte är vad tabellen
   ger och när antalet argument skiljer sig från motorns. `FxTests` kompilerar också kod med Roslyn
   för att visa att felen API:t ska fånga inte kompilerar.
+  Samma tabell ger analyzerns `FormulaFunctions.g.cs` (i `Avig.Kalkyl.Generators`): `FormulaAnalyzer`
+  kontrollerar formler som konstant text (KALK010 okänd funktion, varning; KALK011 fel antal argument och
+  KALK012 oläslig formel, fel) med `FormulaScanner`, och refaktoreringen "Build the formula with Fx" i
+  `Avig.Kalkyl.CodeFixes` (egen assembly, eftersom den behöver Workspaces) gör om texten med `FormulaToFx`
+  och erbjuds bara när resultatet kompilerar. Båda dll:erna packas under `analyzers/dotnet/cs`, och
+  `publish.ps1` kräver dem. Testprojektet stänger av KALK010–012, eftersom testerna har fel formler med flit.
 
 ## Versioner
 

@@ -229,6 +229,7 @@ internal static class DocumentLoader
         }
 
         List<ColumnRange> columns = [];
+        List<CellRange> merges = [];
         int frozenRows = 0;
         int frozenColumns = 0;
         bool autoFilter = false;
@@ -273,6 +274,17 @@ internal static class DocumentLoader
 
                     break;
 
+                case "mergeCells":
+                    foreach (XElement merge in ((XElement)await XNode.ReadFromAsync(xml, cancellationToken)).Elements().Where(element => element.Name.LocalName == "mergeCell"))
+                    {
+                        if (CellRange.TryParse((string?)merge.Attribute("ref"), out CellRange merged) == true)
+                        {
+                            merges.Add(merged);
+                        }
+                    }
+
+                    break;
+
                 case "autoFilter":
                     autoFilter = true;
                     await xml.SkipAsync();
@@ -297,6 +309,11 @@ internal static class DocumentLoader
         };
 
         Worksheet sheet = new(book, part.Info.Name, part.Info.Index, source);
+
+        foreach (CellRange merged in merges)
+        {
+            sheet.Merges.Load(merged);
+        }
 
         foreach ((int row, IReadOnlyList<(string, string, string, string)> attributes) in rowAttributes)
         {

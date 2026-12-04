@@ -20,7 +20,7 @@ internal sealed class PivotRegistry
     }
 
     /// <summary>What the opened file had.</summary>
-    public LoadedPivots Loaded { get; set; } = LoadedPivots.Empty;
+    public LoadedPivots Loaded { get; set; } = new();
 
     public IReadOnlyList<CreatedPivot> Created => created;
 
@@ -530,11 +530,9 @@ internal sealed class PivotRegistry
     }
 }
 
-/// <summary>What an opened file holds of pivot tables, pivot caches, slicers and tables.</summary>
+/// <summary>What an opened file holds of pivot tables, pivot caches, slicers and tables, and the tables added since (<see cref="TableRegistry"/>).</summary>
 internal sealed class LoadedPivots
 {
-    public static LoadedPivots Empty { get; } = new();
-
     public List<PivotGrid> Grids { get; } = [];
 
     public List<PivotCacheInfo> Caches { get; } = [];
@@ -548,6 +546,11 @@ internal sealed class LoadedPivots
     /// <summary>The Excel tables by name, with their header and totals rows and columns, for structured references.</summary>
     public Dictionary<string, Formulas.TableDefinition> TableDefinitions { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The file's person list for comment threads, when it has one: its path, and id to name.</summary>
+    public string? PersonsPath { get; set; }
+
+    public Dictionary<string, string> Persons { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The x14 pivotCacheId of each cache, which a new cache must not reuse.</summary>
     public HashSet<long> PivotCacheIds { get; } = [];
 
@@ -556,4 +559,7 @@ internal sealed class LoadedPivots
     public HashSet<string> SlicerCacheNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public int MaxCacheId { get; set; } = -1;
+
+    /// <summary>The largest table id the file has; a new table gets a larger one.</summary>
+    public int MaxTableId { get; set; }
 }

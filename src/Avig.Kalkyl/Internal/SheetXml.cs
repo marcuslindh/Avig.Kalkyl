@@ -180,9 +180,9 @@ internal static class SheetXml
     /// The &lt;sheetPr&gt; element with the tab's colour. For an opened sheet, <paramref name="original"/>
     /// is the file's own, whose attributes and other children are kept.
     /// </summary>
-    public static async Task WriteSheetPropertiesAsync(XmlWriter xml, string? tabColor, XElement? original = null)
+    public static async Task WriteSheetPropertiesAsync(XmlWriter xml, string? tabColor, XElement? original = null, bool? fitToPage = null)
     {
-        if (tabColor is null && original is null)
+        if (tabColor is null && original is null && fitToPage != true)
         {
             return;
         }
@@ -214,10 +214,18 @@ internal static class SheetXml
 
         if (original is not null)
         {
-            foreach (XElement child in original.Elements().Where(element => element.Name.LocalName != "tabColor"))
+            // pageSetUpPr is the last child; it is written again below when the fit to page changes.
+            foreach (XElement child in original.Elements().Where(element => element.Name.LocalName != "tabColor" && (fitToPage is null || element.Name.LocalName != "pageSetUpPr")))
             {
                 await child.WriteToAsync(xml, CancellationToken.None);
             }
+        }
+
+        if (fitToPage == true)
+        {
+            await xml.WriteStartElementAsync(null, "pageSetUpPr", null);
+            await xml.WriteAttributeStringAsync(null, "fitToPage", null, "1");
+            await xml.WriteEndElementAsync();
         }
 
         await xml.WriteEndElementAsync();
@@ -274,6 +282,9 @@ internal static class SheetXml
         await xml.WriteEndElementAsync();
     }
 
+    /// <summary>The width Excel 365 writes for a column it has not been given one for (Calibri 11).</summary>
+    public const string DefaultColumnWidth = "9.140625";
+
     public static async Task WriteColumnsAsync(XmlWriter xml, IReadOnlyList<ColumnRange> columns)
     {
         if (columns.Count == 0)
@@ -294,6 +305,11 @@ internal static class SheetXml
                 await xml.WriteAttributeStringAsync(null, "width", null, column.Width.Value.ToString("R", CultureInfo.InvariantCulture));
                 await xml.WriteAttributeStringAsync(null, "customWidth", null, "1");
             }
+            else if (column.OtherAttributes.Any(pair => pair.Key == "width") == false)
+            {
+                // Excel shows a col without a width as 0 wide, that is hidden; it writes its default.
+                await xml.WriteAttributeStringAsync(null, "width", null, DefaultColumnWidth);
+            }
 
             foreach ((string name, string value) in column.OtherAttributes)
             {
@@ -306,10 +322,64 @@ internal static class SheetXml
         await xml.WriteEndElementAsync();
     }
 
-    public static async Task WriteAutoFilterAsync(XmlWriter xml, CellAddress end)
+    /// <summary>
+    /// sheetFormatPr with the deepest outline levels of the rows and columns, from the file's own
+    /// element when it has one (its default row height and the rest are kept), else Excel's
+    /// default row height of 15 points.
+    /// </summary>
+    public static async Task WriteSheetFormatAsync(XmlWriter xml, int rowLevel, int columnLevel, XElement? original)
+    {
+        await xml.WriteStartElementAsync(null, "sheetFormatPr", null);
+        bool height = false;
+
+        if (original is not null)
+        {
+            foreach (XAttribute attribute in original.Attributes().Where(attribute => attribute.IsNamespaceDeclaration == false && attribute.Name.LocalName is not "outlineLevelRow" and not "outlineLevelCol"))
+            {
+                height |= attribute.Name.LocalName == "defaultRowHeight";
+
+                if (attribute.Name.NamespaceName.Length == 0)
+                {
+                    await xml.WriteAttributeStringAsync(null, attribute.Name.LocalName, null, attribute.Value);
+                }
+                else
+                {
+                    await xml.WriteAttributeStringAsync(null, attribute.Name.LocalName, attribute.Name.NamespaceName, attribute.Value);
+                }
+            }
+        }
+
+        if (height == false)
+        {
+            await xml.WriteAttributeStringAsync(null, "defaultRowHeight", null, "15");
+        }
+
+        if (rowLevel > 0)
+        {
+            await xml.WriteAttributeStringAsync(null, "outlineLevelRow", null, Text(rowLevel));
+        }
+
+        if (columnLevel > 0)
+        {
+            await xml.WriteAttributeStringAsync(null, "outlineLevelCol", null, Text(columnLevel));
+        }
+
+        await xml.WriteEndElementAsync();
+    }
+
+    public static async Task WriteAutoFilterAsync(XmlWriter xml, CellAddress end, IReadOnlyDictionary<int, FilterCriteria>? criteria = null)
     {
         await xml.WriteStartElementAsync(null, "autoFilter", null);
         await xml.WriteAttributeStringAsync(null, "ref", null, "A1:" + end.ToString());
+
+        foreach ((int column, FilterCriteria filter) in criteria ?? new Dictionary<int, FilterCriteria>())
+        {
+            if (column <= end.Column)
+            {
+                await filter.WriteAsync(xml, column);
+            }
+        }
+
         await xml.WriteEndElementAsync();
     }
 

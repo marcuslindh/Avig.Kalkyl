@@ -14,7 +14,7 @@ public enum KalkylErrorKind
     /// <summary>The file or its folder does not exist, or the sheet that was asked for is not in the workbook.</summary>
     NotFound,
 
-    /// <summary>The file is not an .xlsx workbook: an old .xls, a password-protected .xlsx, another kind of file, or not a zip file at all.</summary>
+    /// <summary>The file is not an .xlsx workbook: an old .xls, another kind of file, or not a zip file at all.</summary>
     NotXlsx,
 
     /// <summary>The file is an .xlsx, or claims to be one, but is damaged or holds something no spreadsheet program writes.</summary>
@@ -25,6 +25,9 @@ public enum KalkylErrorKind
 
     /// <summary>The file exists but could not be opened or written: another program has it open, or the process may not use it.</summary>
     Inaccessible,
+
+    /// <summary>The file is protected with a password, and none or the wrong one was given; open it with <see cref="Workbook.OpenAsync(string, string, CancellationToken)"/>.</summary>
+    PasswordProtected,
 }
 
 /// <summary>Finds the <see cref="KalkylErrorKind"/> of a failed result or of an exception thrown while a file is read.</summary>
@@ -55,6 +58,9 @@ public static class KalkylError
 
     /// <summary>How the messages about a broken zip container or broken XML start; they mean a damaged file too.</summary>
     internal const string InvalidWorkbookPrefix = "The file is not a valid .xlsx workbook";
+
+    /// <summary>How every message about a password-protected file starts.</summary>
+    internal const string PasswordPrefix = "The file is protected with a password";
 
     /// <summary>How every message about a file that is not an .xlsx starts.</summary>
     internal const string NotXlsxPrefix = "The file is not an .xlsx workbook";
@@ -142,6 +148,11 @@ public static class KalkylError
         if (message.StartsWith(DamagedPrefix, StringComparison.Ordinal) == true || message.StartsWith(InvalidWorkbookPrefix, StringComparison.Ordinal) == true)
         {
             return KalkylErrorKind.Damaged;
+        }
+
+        if (message.StartsWith(PasswordPrefix, StringComparison.Ordinal) == true)
+        {
+            return KalkylErrorKind.PasswordProtected;
         }
 
         if (message.StartsWith(NotXlsxPrefix, StringComparison.Ordinal) == true)

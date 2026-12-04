@@ -578,7 +578,7 @@ internal sealed class Evaluator
         "STDEV", "STDEV.S", "STDEV.P", "STDEVA", "STDEVP", "STDEVPA", "VAR", "VAR.S", "VAR.P", "VARA", "VARP",
         "VARPA", "MEDIAN", "LARGE", "SMALL", "DEVSQ", "AVEDEV", "GEOMEAN", "HARMEAN", "PERCENTILE",
         "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC", "RANK", "RANK.EQ",
-        "RANK.AVG", "KURT", "SKEW", "CONCAT", "TEXTJOIN", "AND", "OR",
+        "RANK.AVG", "KURT", "SKEW", "CONCAT", "TEXTJOIN", "AND", "OR", "VSTACK", "HSTACK",
     };
 
     /// <summary>The functions whose argument is a reference: a 3D reference there is #VALUE!, elsewhere #REF!, as in Excel.</summary>
@@ -616,6 +616,11 @@ internal sealed class Evaluator
             return Value.Ref;
         }
 
+        if (function is "VSTACK" or "HSTACK")
+        {
+            return Stacked(ranges, function == "VSTACK");
+        }
+
         List<Value> values = [];
 
         foreach (RangeReference range in ranges)
@@ -640,6 +645,58 @@ internal sealed class Evaluator
         }
 
         return Value.FromArray(array);
+    }
+
+    /// <summary>
+    /// A 3D reference in VSTACK or HSTACK: the cells of every sheet, from the first to the last,
+    /// one sheet's block under (or beside) the one before, as Excel stacks them.
+    /// </summary>
+    private Value Stacked(List<RangeReference> ranges, bool vertical)
+    {
+        List<ValueArray> blocks = [.. ranges.Select(range => ToValueArray(Value.FromReference(range)))];
+        int rows = blocks.Max(block => block.Rows);
+        int columns = blocks.Max(block => block.Columns);
+
+        if (vertical == true)
+        {
+            rows = blocks.Sum(block => block.Rows);
+        }
+        else
+        {
+            columns = blocks.Sum(block => block.Columns);
+        }
+
+        ValueArray stacked = new(rows, columns);
+        int offset = 0;
+
+        foreach (ValueArray block in blocks)
+        {
+            for (int row = 0; row < block.Rows; row++)
+            {
+                for (int column = 0; column < block.Columns; column++)
+                {
+                    if (vertical == true)
+                    {
+                        stacked[offset + row, column] = block[row, column];
+                    }
+                    else
+                    {
+                        stacked[row, offset + column] = block[row, column];
+                    }
+                }
+            }
+
+            if (vertical == true)
+            {
+                offset += block.Rows;
+            }
+            else
+            {
+                offset += block.Columns;
+            }
+        }
+
+        return Value.FromArray(stacked);
     }
 
     /// <summary>

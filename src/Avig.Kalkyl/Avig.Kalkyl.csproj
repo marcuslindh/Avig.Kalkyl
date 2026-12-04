@@ -56,6 +56,9 @@
          analyzers/dotnet/cs, where the compiler of whoever uses the package finds it. -->
     <ProjectReference Include="..\Avig.Kalkyl.Generators\Avig.Kalkyl.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <None Include="..\Avig.Kalkyl.Generators\bin\$(Configuration)\netstandard2.0\Avig.Kalkyl.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <!-- The refactoring "Build the formula with Fx", which the IDE loads from the same folder. -->
+    <ProjectReference Include="..\Avig.Kalkyl.CodeFixes\Avig.Kalkyl.CodeFixes.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\Avig.Kalkyl.CodeFixes\bin\$(Configuration)\netstandard2.0\Avig.Kalkyl.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 
 </Project>

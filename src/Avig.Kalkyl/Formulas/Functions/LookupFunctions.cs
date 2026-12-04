@@ -83,7 +83,7 @@ internal static class LookupFunctions
         return Value.FromNumber(reference.FirstColumn + 1);
     }
 
-    /// <summary>INDIRECT(text, [a1]): a reference from text, such as "B3" or "'Q1'!A1:C9". R1C1 style is not supported (#REF!).</summary>
+    /// <summary>INDIRECT(text, [a1]): a reference from text, such as "B3" or "'Q1'!A1:C9", or with a1 FALSE "R3C2" or "R[-1]C" (see <see cref="R1C1"/>).</summary>
     private static Value Indirect(FunctionCall call)
     {
         if (call.TryText(0, out string text, out Value error) == false || call.TryBool(1, true, out bool a1, out error) == false)
@@ -93,7 +93,12 @@ internal static class LookupFunctions
 
         if (a1 == false)
         {
-            return Value.Ref;
+            if (R1C1.TryConvert(text, call.Context.Row, call.Context.Column, out string converted) == false)
+            {
+                return Value.Ref;
+            }
+
+            text = converted;
         }
 
         Result<Node> parsed = FormulaParser.Parse(text);

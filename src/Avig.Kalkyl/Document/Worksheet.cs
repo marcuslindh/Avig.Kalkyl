@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avig.Kalkyl.Internal;
 
 namespace Avig.Kalkyl;
@@ -6,15 +7,18 @@ namespace Avig.Kalkyl;
 /// A sheet in a <see cref="Workbook"/>, held in memory: read and change any cell in any order.
 /// Positions are 0-based; <c>sheet[1, 2]</c> and <c>sheet["C2"]</c> are the same cell.
 /// </summary>
-public sealed class Worksheet
+public sealed partial class Worksheet
 {
-    private readonly RowTable rows = new();
+    private RowTable rows = new();
 
     private readonly Dictionary<(int Row, int Column), (int LastRow, int LastColumn)> spills = [];
 
     private readonly HashSet<(int Row, int Column)> arrayFormulas = [];
     private readonly SheetExtras extras = new();
-    private List<ColumnRange> columns;
+    private readonly MergeSet merges = new();
+    private ColumnSet columns;
+    private PageSetup? pageSetup;
+    private SheetProtection? protection;
     private int frozenRows;
     private int frozenColumns;
     private bool autoFilter;
@@ -27,11 +31,11 @@ public sealed class Worksheet
         Name = name;
         Index = index;
         Source = source;
-        columns = [];
+        columns = new ColumnSet([]);
 
         if (source is not null)
         {
-            columns = source.Columns.ToList();
+            columns = new ColumnSet(source.Columns);
             frozenRows = source.FrozenRows;
             frozenColumns = source.FrozenColumns;
             autoFilter = source.AutoFilter;
@@ -175,7 +179,194 @@ public sealed class Worksheet
 
     internal bool FilterChanged { get; private set; }
 
-    internal IReadOnlyList<ColumnRange> Columns => columns;
+    internal IReadOnlyList<ColumnRange> Columns => columns.Ranges;
+
+    /// <summary>True once rows or columns were grouped or ungrouped, so that sheetFormatPr gets the outline levels again.</summary>
+    internal bool OutlineChanged { get; private set; }
+
+    /// <summary>The notes the file had on the sheet when it was opened.</summary>
+    internal List<NoteInfo> LoadedNotes { get; } = [];
+
+    /// <summary>The file's comments part for the sheet, when it has one; new notes are added to it.</summary>
+    internal string? CommentsPath { get; set; }
+
+    /// <summary>The file's VML drawing for the sheet (notes or old form controls), when it has one; new notes are added to it.</summary>
+    internal string? VmlPath { get; set; }
+
+    /// <summary>The file's comment threads for the sheet, read from its threadedComments part.</summary>
+    internal List<CommentInfo> LoadedComments { get; } = [];
+
+    /// <summary>The file's threadedComments part for the sheet, when it has one; new threads are added to it.</summary>
+    internal string? ThreadedCommentsPath { get; set; }
+
+    /// <summary>The comment threads on the sheet: those the file had, then those added with <see cref="AddComment(CellAddress, Comment)"/>.</summary>
+    public IReadOnlyList<CommentInfo> Comments => [.. LoadedComments, .. extras.Comments.Select(item => new CommentInfo(item.Cell, item.Comment))];
+
+    /// <summary>
+    /// Adds a comment thread to a cell (Review, New Comment), with its replies. An opened sheet keeps
+    /// its own comments and notes, and the new ones are added to them. A cell has a note or a comment.
+    /// </summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="comment">The thread.</param>
+    /// <returns>Success; Conflict when the cell has a note or a comment; Invalid when the file is Strict OOXML.</returns>
+    public Result AddComment(CellAddress cell, Comment comment)
+    {
+        ArgumentNullException.ThrowIfNull(comment);
+
+        if (CheckDrawable().IsFailure(out string? error, out ResultStatus status) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        Result added = extras.AddComment(cell, comment, [.. LoadedNotes.Select(loaded => loaded.Cell), .. LoadedComments.Select(loaded => loaded.Cell)]);
+
+        if (added.IsSuccess(out _, out _) == true)
+        {
+            Workbook.MarkChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>As <see cref="AddComment(CellAddress, Comment)"/>, for a cell in A1 notation such as <c>B2</c>.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="comment">The thread.</param>
+    /// <returns>As <see cref="AddComment(CellAddress, Comment)"/>.</returns>
+    public Result AddComment(string cell, Comment comment)
+    {
+        return AddComment(ParseAddress(cell), comment);
+    }
+
+    /// <summary>The notes on the sheet: those the file had, then those added with <see cref="AddNote(CellAddress, Note)"/>.</summary>
+    public IReadOnlyList<NoteInfo> Notes => [.. LoadedNotes, .. extras.Notes.Select(pair => new NoteInfo(pair.Cell, pair.Note.Text, pair.Note.Author ?? string.Empty))];
+
+    /// <summary>
+    /// Adds a note to a cell (Review, New Note). An opened sheet keeps its own notes, and the new
+    /// ones are added to them.
+    /// </summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="note">The note.</param>
+    /// <returns>Success; Conflict when the cell has a note; Invalid when the file is Strict OOXML.</returns>
+    public Result AddNote(CellAddress cell, Note note)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+
+        if (CheckDrawable().IsFailure(out string? error, out ResultStatus status) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        Result added = extras.AddNote(cell, note, [.. LoadedNotes.Select(loaded => loaded.Cell), .. LoadedComments.Select(loaded => loaded.Cell)]);
+
+        if (added.IsSuccess(out _, out _) == true)
+        {
+            Workbook.MarkChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>Adds a note to a cell given in A1 notation, such as <c>B2</c>.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="note">The note.</param>
+    /// <returns>As <see cref="AddNote(CellAddress, Note)"/>.</returns>
+    public Result AddNote(string cell, Note note)
+    {
+        return AddNote(ParseAddress(cell), note);
+    }
+
+    /// <summary>True once cells were merged or unmerged, or rows or columns moved the merged cells: the file's own mergeCells is written again.</summary>
+    internal bool MergesChanged { get; set; }
+
+    internal MergeSet Merges => merges;
+
+    /// <summary>The blocks of merged cells, the file's own among them.</summary>
+    public IReadOnlyList<CellRange> MergedCells => merges.Ranges;
+
+    /// <summary>Merges a block of cells into one, as Merge &amp; Center does (without the centring). Excel shows the value of the top-left cell; the others are kept in the file but not shown.</summary>
+    /// <param name="range">The block, at least two cells.</param>
+    /// <returns>Success, or Invalid when the block is one cell or overlaps cells already merged.</returns>
+    public Result MergeCells(CellRange range)
+    {
+        Result added = merges.Add(range);
+
+        if (added.IsSuccess(out _, out _) == true)
+        {
+            MergesChanged = true;
+            Workbook.MarkChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>As <see cref="MergeCells(CellRange)"/>, for a block in A1 notation such as <c>A1:C1</c>.</summary>
+    /// <param name="range">The block.</param>
+    /// <returns>As <see cref="MergeCells(CellRange)"/>.</returns>
+    public Result MergeCells(string range)
+    {
+        return MergeCells(ParseRange(range));
+    }
+
+    /// <summary>Unmerges every block of merged cells that overlaps the range, as Unmerge Cells does on a selection.</summary>
+    /// <param name="range">The range.</param>
+    /// <returns>True when a block was unmerged.</returns>
+    public bool UnmergeCells(CellRange range)
+    {
+        bool removed = merges.Remove(range);
+
+        if (removed == true)
+        {
+            MergesChanged = true;
+            Workbook.MarkChanged();
+        }
+
+        return removed;
+    }
+
+    /// <summary>As <see cref="UnmergeCells(CellRange)"/>, for a range in A1 notation.</summary>
+    /// <param name="range">The range.</param>
+    /// <returns>True when a block was unmerged.</returns>
+    public bool UnmergeCells(string range)
+    {
+        return UnmergeCells(ParseRange(range));
+    }
+
+    /// <summary>True once <see cref="Protection"/> was set: the file's own sheetProtection is replaced.</summary>
+    internal bool ProtectionChanged { get; private set; }
+
+    /// <summary>
+    /// Protects the sheet, as Review, Protect Sheet does, or takes the protection away with null.
+    /// Null until set; an opened file keeps its own protection until this is set.
+    /// </summary>
+    public SheetProtection? Protection
+    {
+        get => protection;
+        set
+        {
+            protection = value;
+            ProtectionChanged = true;
+            Workbook.MarkChanged();
+        }
+    }
+
+    /// <summary>True once <see cref="PageSetup"/> was set: the file's own print settings and print names for the sheet are replaced.</summary>
+    internal bool PageSetupChanged { get; private set; }
+
+    /// <summary>
+    /// How the sheet prints: orientation, paper, scaling, margins, header and footer, print area,
+    /// rows repeated on every page and page breaks. Null until set; an opened file keeps its own
+    /// print settings until this is set, and setting null takes them away.
+    /// </summary>
+    public PageSetup? PageSetup
+    {
+        get => pageSetup;
+        set
+        {
+            pageSetup = value;
+            PageSetupChanged = true;
+            Workbook.MarkChanged();
+        }
+    }
 
     internal RowTable RowEntries => rows;
 
@@ -302,40 +493,7 @@ public sealed class Worksheet
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(column, CellAddress.MaxColumns);
         ArgumentOutOfRangeException.ThrowIfNegative(width);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(width, 255);
-        List<ColumnRange> updated = [];
-        bool placed = false;
-
-        foreach (ColumnRange range in columns)
-        {
-            if (column < range.First || column > range.Last)
-            {
-                updated.Add(range);
-
-                continue;
-            }
-
-            // Split the run so that only this column gets the new width; the rest keeps its settings.
-            if (range.First < column)
-            {
-                updated.Add(range with { Last = column - 1 });
-            }
-
-            updated.Add(range with { First = column, Last = column, Width = width });
-
-            if (range.Last > column)
-            {
-                updated.Add(range with { First = column + 1 });
-            }
-
-            placed = true;
-        }
-
-        if (placed == false)
-        {
-            updated.Add(new ColumnRange(column, column, width, []));
-        }
-
-        columns = updated.OrderBy(range => range.First).ToList();
+        columns.SetWidth(column, column, width);
         ColumnsChanged = true;
         Workbook.MarkChanged();
     }
@@ -345,17 +503,321 @@ public sealed class Worksheet
     /// <returns>The width.</returns>
     public double? GetColumnWidth(int column)
     {
-        double? width = null;
+        return columns.GetWidth(column);
+    }
 
-        foreach (ColumnRange range in columns)
+    /// <summary>Sets the height of a row in points, or back to Excel's own (which fits the contents) with null.</summary>
+    /// <param name="row">The row, 0-based.</param>
+    /// <param name="height">The height, 0 to 409 points, or null.</param>
+    public void SetRowHeight(int row, double? height)
+    {
+        CheckRow(row, nameof(row));
+
+        if (height is double points && (double.IsFinite(points) == false || points < 0 || points > 409))
         {
-            if (column >= range.First && column <= range.Last)
+            throw new ArgumentOutOfRangeException(nameof(height), height, "A row is 0 to 409 points high.");
+        }
+
+        string? value = null;
+        string? custom = null;
+
+        if (height is double set)
+        {
+            value = set.ToString("R", CultureInfo.InvariantCulture);
+            custom = "1";
+        }
+
+        SetRowAttribute(row, "ht", value);
+        SetRowAttribute(row, "customHeight", custom);
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>The height of a row in points, or null when it has Excel's own.</summary>
+    /// <param name="row">The row, 0-based.</param>
+    /// <returns>The height.</returns>
+    public double? GetRowHeight(int row)
+    {
+        double? height = null;
+
+        if (GetRowAttribute(row, "customHeight") is "1" or "true" && double.TryParse(GetRowAttribute(row, "ht"), NumberStyles.Float, CultureInfo.InvariantCulture, out double points) == true)
+        {
+            height = points;
+        }
+
+        return height;
+    }
+
+    /// <summary>Hides a row, or shows it again.</summary>
+    /// <param name="row">The row, 0-based.</param>
+    /// <param name="hidden">True to hide it.</param>
+    public void SetRowHidden(int row, bool hidden)
+    {
+        CheckRow(row, nameof(row));
+        SetRowAttribute(row, "hidden", Flag(hidden));
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Whether a row is hidden.</summary>
+    /// <param name="row">The row, 0-based.</param>
+    /// <returns>True when it is hidden.</returns>
+    public bool IsRowHidden(int row)
+    {
+        return GetRowAttribute(row, "hidden") is "1" or "true";
+    }
+
+    /// <summary>Hides a column, or shows it again.</summary>
+    /// <param name="column">The column, 0-based.</param>
+    /// <param name="hidden">True to hide it.</param>
+    public void SetColumnHidden(int column, bool hidden)
+    {
+        CheckColumn(column, nameof(column));
+        columns.SetAttribute(column, column, "hidden", Flag(hidden));
+        ColumnsChanged = true;
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Whether a column is hidden.</summary>
+    /// <param name="column">The column, 0-based.</param>
+    /// <returns>True when it is hidden.</returns>
+    public bool IsColumnHidden(int column)
+    {
+        return columns.GetAttribute(column, "hidden") is "1" or "true";
+    }
+
+    /// <summary>
+    /// Groups rows, as Data, Group does: their outline level goes up by one (at most 7), and Excel
+    /// shows a bar with a − button beside them. Collapsed hides them and puts the + button on the
+    /// row under the group, as Excel's summary rows sit below their details.
+    /// </summary>
+    /// <param name="first">The first row of the group, 0-based.</param>
+    /// <param name="last">The last row.</param>
+    /// <param name="collapsed">True to hide the rows behind the + button.</param>
+    public void GroupRows(int first, int last, bool collapsed = false)
+    {
+        CheckSpan(first, last, CellAddress.MaxRows, nameof(last));
+
+        for (int row = first; row <= last; row++)
+        {
+            if (GetRowOutlineLevel(row) >= 7)
             {
-                width = range.Width;
+                throw new InvalidOperationException($"Row {row + 1} (row {row}) is in 7 groups already, the most Excel has.");
             }
         }
 
-        return width;
+        for (int row = first; row <= last; row++)
+        {
+            SetRowAttribute(row, "outlineLevel", SheetXml.Text(GetRowOutlineLevel(row) + 1));
+
+            if (collapsed == true)
+            {
+                SetRowAttribute(row, "hidden", "1");
+            }
+        }
+
+        if (collapsed == true && last + 1 < CellAddress.MaxRows)
+        {
+            SetRowAttribute(last + 1, "collapsed", "1");
+        }
+
+        OutlineChanged = true;
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Takes rows out of one level of grouping. Rows hidden by a collapsed group stay hidden; show them with <see cref="SetRowHidden"/>.</summary>
+    /// <param name="first">The first row, 0-based.</param>
+    /// <param name="last">The last row.</param>
+    public void UngroupRows(int first, int last)
+    {
+        CheckSpan(first, last, CellAddress.MaxRows, nameof(last));
+
+        for (int row = first; row <= last; row++)
+        {
+            int level = GetRowOutlineLevel(row);
+
+            if (level > 0)
+            {
+                SetRowAttribute(row, "outlineLevel", Level(level - 1));
+            }
+        }
+
+        if (last + 1 < CellAddress.MaxRows && GetRowOutlineLevel(last) == 0)
+        {
+            SetRowAttribute(last + 1, "collapsed", null);
+        }
+
+        OutlineChanged = true;
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>How many groups a row is in, 0 to 7.</summary>
+    /// <param name="row">The row, 0-based.</param>
+    /// <returns>The outline level.</returns>
+    public int GetRowOutlineLevel(int row)
+    {
+        int.TryParse(GetRowAttribute(row, "outlineLevel"), NumberStyles.None, CultureInfo.InvariantCulture, out int level);
+
+        return level;
+    }
+
+    /// <summary>Groups columns, as Data, Group does; collapsed hides them and puts the + button on the column to their right.</summary>
+    /// <param name="first">The first column of the group, 0-based.</param>
+    /// <param name="last">The last column.</param>
+    /// <param name="collapsed">True to hide the columns behind the + button.</param>
+    public void GroupColumns(int first, int last, bool collapsed = false)
+    {
+        CheckSpan(first, last, CellAddress.MaxColumns, nameof(last));
+
+        for (int column = first; column <= last; column++)
+        {
+            if (columns.GetOutlineLevel(column) >= 7)
+            {
+                throw new InvalidOperationException($"Column {CellAddress.ColumnName(column)} (column {column}) is in 7 groups already, the most Excel has.");
+            }
+        }
+
+        for (int column = first; column <= last; column++)
+        {
+            columns.SetAttribute(column, column, "outlineLevel", SheetXml.Text(columns.GetOutlineLevel(column) + 1));
+        }
+
+        if (collapsed == true)
+        {
+            columns.SetAttribute(first, last, "hidden", "1");
+
+            if (last + 1 < CellAddress.MaxColumns)
+            {
+                columns.SetAttribute(last + 1, last + 1, "collapsed", "1");
+            }
+        }
+
+        ColumnsChanged = true;
+        OutlineChanged = true;
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Takes columns out of one level of grouping. Columns hidden by a collapsed group stay hidden.</summary>
+    /// <param name="first">The first column, 0-based.</param>
+    /// <param name="last">The last column.</param>
+    public void UngroupColumns(int first, int last)
+    {
+        CheckSpan(first, last, CellAddress.MaxColumns, nameof(last));
+
+        for (int column = first; column <= last; column++)
+        {
+            int level = columns.GetOutlineLevel(column);
+
+            if (level > 0)
+            {
+                columns.SetAttribute(column, column, "outlineLevel", Level(level - 1));
+            }
+        }
+
+        if (last + 1 < CellAddress.MaxColumns && columns.GetOutlineLevel(last) == 0)
+        {
+            columns.SetAttribute(last + 1, last + 1, "collapsed", null);
+        }
+
+        ColumnsChanged = true;
+        OutlineChanged = true;
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>How many groups a column is in, 0 to 7.</summary>
+    /// <param name="column">The column, 0-based.</param>
+    /// <returns>The outline level.</returns>
+    public int GetColumnOutlineLevel(int column)
+    {
+        return columns.GetOutlineLevel(column);
+    }
+
+    /// <summary>The deepest outline level of the rows and of the columns, for sheetFormatPr.</summary>
+    internal (int Rows, int Columns) OutlineLevels()
+    {
+        int deepest = 0;
+
+        foreach ((int row, RowEntry entry) in rows)
+        {
+            if (entry.Attributes.Count > 0)
+            {
+                deepest = Math.Max(deepest, GetRowOutlineLevel(row));
+            }
+        }
+
+        return (deepest, columns.MaxOutlineLevel());
+    }
+
+    private void SetRowAttribute(int row, string name, string? value)
+    {
+        RowEntry entry = GetRow(row);
+        List<(string Prefix, string LocalName, string Namespace, string Value)> attributes = [.. entry.Attributes.Where(attribute => attribute.LocalName != name || attribute.Namespace.Length > 0)];
+
+        if (value is not null)
+        {
+            attributes.Add((string.Empty, name, string.Empty, value));
+        }
+
+        entry.Attributes = attributes;
+    }
+
+    private string GetRowAttribute(int row, string name)
+    {
+        if (rows.TryGetValue(row, out RowEntry? entry) == false)
+        {
+            return string.Empty;
+        }
+
+        foreach ((_, string localName, string ns, string value) in entry.Attributes)
+        {
+            if (localName == name && ns.Length == 0)
+            {
+                return value;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string? Flag(bool value)
+    {
+        string? flag = null;
+
+        if (value == true)
+        {
+            flag = "1";
+        }
+
+        return flag;
+    }
+
+    private static string? Level(int level)
+    {
+        string? text = null;
+
+        if (level > 0)
+        {
+            text = SheetXml.Text(level);
+        }
+
+        return text;
+    }
+
+    private static void CheckRow(int row, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(row, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, CellAddress.MaxRows, name);
+    }
+
+    private static void CheckColumn(int column, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(column, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(column, CellAddress.MaxColumns, name);
+    }
+
+    private static void CheckSpan(int first, int last, int count, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfLessThan(last, first, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(last, count, name);
     }
 
     /// <summary>Keeps the top rows and left columns in view while scrolling. 0 and 0 unfreezes.</summary>
@@ -391,6 +853,47 @@ public sealed class Worksheet
     public void AddConditionalFormat(string range, ConditionalFormat format)
     {
         AddConditionalFormat(SheetWriter.ParseRange(range), format);
+    }
+
+    /// <summary>
+    /// Adds a group of sparklines, small charts in cells: one in each cell of <paramref name="location"/>,
+    /// over a row of the data, or a column, as Insert, Sparklines pairs them. A column of cells takes
+    /// the data's rows (B2:M5 into N2:N5), a row of cells its columns; a single cell takes data of
+    /// one row or one column.
+    /// </summary>
+    /// <param name="sparklines">The group: its type, data and look.</param>
+    /// <param name="location">The cells, one row or one column, for example <c>N2:N5</c>.</param>
+    /// <returns>
+    /// Success; NotFound when the data is on a sheet the workbook does not have; Invalid when the
+    /// location is not one row or column, or the data does not pair with it; Conflict when a cell
+    /// already has a sparkline added here.
+    /// </returns>
+    public Result AddSparklines(Sparklines sparklines, CellRange location)
+    {
+        ArgumentNullException.ThrowIfNull(sparklines);
+
+        if (CheckDrawable().IsFailure(out string? error, out ResultStatus status) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        Result added = extras.AddSparklines(sparklines, location, Name, name => Workbook.Sheet(name).IsSuccess(out _) == true);
+
+        if (added.IsSuccess(out _, out _) == true)
+        {
+            Workbook.MarkChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>Adds a group of sparklines in cells given in A1 notation, such as <c>N2:N5</c>.</summary>
+    /// <param name="sparklines">The group.</param>
+    /// <param name="location">The cells.</param>
+    /// <returns>As <see cref="AddSparklines(Sparklines, CellRange)"/>.</returns>
+    public Result AddSparklines(Sparklines sparklines, string location)
+    {
+        return AddSparklines(sparklines, SheetWriter.ParseRange(location));
     }
 
     /// <summary>
@@ -692,6 +1195,53 @@ public sealed class Worksheet
     public Result AddPivotTable(PivotTable pivotTable, string topLeft)
     {
         return AddPivotTable(pivotTable, ParseAddress(topLeft));
+    }
+
+    /// <summary>
+    /// Makes a block of cells an Excel table, as Insert, Table does: the first row holds the
+    /// headings (unless <see cref="Table.HeaderRow"/> is false), and the rows under it are the
+    /// data. Headings are kept as text; an empty one becomes Column1, Column2 …, and a repeated
+    /// one gets a number, as in Excel. A table with <see cref="Table.Totals"/> gets a totals row
+    /// under the range, with SUBTOTAL formulas. Formulas can refer to the table at once
+    /// (<c>Sales[Amount]</c>, or <see cref="Fx.Table(string)"/>), and so can a pivot table
+    /// added after it. A heading changed later is read again when the workbook is recalculated
+    /// or saved; formulas that named the old heading then give #REF!.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="range">The headings and the data, for example <c>A1:D20</c>.</param>
+    /// <returns>
+    /// Success; Conflict when the workbook has a table or defined name of that name, or the table
+    /// would overlap another table, a pivot table, a non-empty cell where the totals row goes, or
+    /// the sheet's own filter (<see cref="AutoFilter"/>); NotFound when a column of
+    /// <see cref="Table.Totals"/> is not a heading; Invalid when the range has no row of data, a
+    /// heading is a formula, the totals row would be under the last row, or the file is Strict OOXML.
+    /// </returns>
+    public Result AddTable(Table table, CellRange range)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        if (CheckDrawable().IsFailure(out string? error, out ResultStatus status) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        Result added = Workbook.TableList.Add(this, table, range);
+
+        if (added.IsSuccess(out _, out _) == true)
+        {
+            Workbook.MarkChanged();
+        }
+
+        return added;
+    }
+
+    /// <summary>Makes a block of cells given in A1 notation, such as <c>A1:D20</c>, an Excel table.</summary>
+    /// <param name="table">The table.</param>
+    /// <param name="range">The headings and the data.</param>
+    /// <returns>As <see cref="AddTable(Table, CellRange)"/>.</returns>
+    public Result AddTable(Table table, string range)
+    {
+        return AddTable(table, SheetWriter.ParseRange(range));
     }
 
     /// <summary>
@@ -1030,6 +1580,18 @@ public sealed class Worksheet
         }
 
         return new Row(index, cells);
+    }
+
+    private static CellRange ParseRange(string range)
+    {
+        ArgumentNullException.ThrowIfNull(range);
+
+        if (CellRange.TryParse(range, out CellRange parsed) == false)
+        {
+            throw new ArgumentException($"'{range}' is not a range such as A1:C1.", nameof(range));
+        }
+
+        return parsed;
     }
 
     private static CellAddress ParseAddress(string reference)

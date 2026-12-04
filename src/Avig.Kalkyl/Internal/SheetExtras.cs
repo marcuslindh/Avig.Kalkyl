@@ -1,3 +1,5 @@
+using Avig.Kalkyl.Formulas;
+
 namespace Avig.Kalkyl.Internal;
 
 /// <summary>
@@ -88,10 +90,214 @@ internal sealed class SheetExtras
     private readonly List<(CellRange Range, ConditionalFormat Format)> conditionalFormats = [];
     private readonly List<DrawingItem> drawings = [];
     private readonly List<(CellAddress Cell, Hyperlink Link)> hyperlinks = [];
+    private readonly List<SparklineGroupModel> sparklines = [];
+    private readonly List<(CellAddress Cell, Note Note)> notes = [];
+    private readonly List<(CellAddress Cell, Comment Comment, Guid Id)> comments = [];
 
     public IReadOnlyList<(CellRange Range, ConditionalFormat Format)> ConditionalFormats => conditionalFormats;
 
-    /// <summary>Changes the formulas of the rules added to the sheet, for a sheet renamed or removed.</summary>
+    /// <summary>The notes and links on cells inside a range, moved where the cells went (a sort).</summary>
+    public void MoveCellsWithin(CellRange range, Func<CellAddress, CellAddress> move)
+    {
+        bool Inside(CellAddress cell) => cell.Row >= range.First.Row && cell.Row <= range.Last.Row && cell.Column >= range.First.Column && cell.Column <= range.Last.Column;
+
+        for (int index = 0; index < notes.Count; index++)
+        {
+            if (Inside(notes[index].Cell) == true)
+            {
+                notes[index] = (move(notes[index].Cell), notes[index].Note);
+            }
+        }
+
+        for (int index = 0; index < comments.Count; index++)
+        {
+            if (Inside(comments[index].Cell) == true)
+            {
+                comments[index] = comments[index] with { Cell = move(comments[index].Cell) };
+            }
+        }
+
+        for (int index = 0; index < hyperlinks.Count; index++)
+        {
+            if (Inside(hyperlinks[index].Cell) == true)
+            {
+                hyperlinks[index] = (move(hyperlinks[index].Cell), hyperlinks[index].Link);
+            }
+        }
+    }
+
+    /// <summary>Takes everything another sheet's extras hold, for a copy of the sheet: the items are immutable, the sparkline groups are copied.</summary>
+    public void CopyFrom(SheetExtras other)
+    {
+        conditionalFormats.AddRange(other.conditionalFormats);
+        drawings.AddRange(other.drawings);
+        hyperlinks.AddRange(other.hyperlinks);
+        notes.AddRange(other.notes);
+        comments.AddRange(other.comments.Select(item => item with { Id = Guid.NewGuid() }));
+        sparklines.AddRange(other.sparklines.Select(group => group with { Items = [.. group.Items] }));
+    }
+
+    /// <summary>
+    /// Follows rows or columns inserted or deleted. Formulas (rule arguments, sparkline data) that
+    /// refer to the changed sheet move on any sheet; when <paramref name="cellsToo"/> is set this is
+    /// the changed sheet, and the rules' ranges, the links, the sparklines' cells and the notes move
+    /// too, and those whose cells are deleted go.
+    /// </summary>
+    public void Move(FormulaMover.Change change, string ownSheet, bool cellsToo)
+    {
+        for (int index = conditionalFormats.Count - 1; index >= 0; index--)
+        {
+            (CellRange range, ConditionalFormat format) = conditionalFormats[index];
+
+            if (cellsToo == true && FormulaMover.TryMoveRange(range, change, out range) == false)
+            {
+                conditionalFormats.RemoveAt(index);
+
+                continue;
+            }
+
+            if (format.Arguments.Count > 0)
+            {
+                format = format.WithArguments([.. format.Arguments.Select(argument => FormulaMover.Move(argument, ownSheet, change))]);
+            }
+
+            conditionalFormats[index] = (range, format);
+        }
+
+        foreach (SparklineGroupModel group in sparklines)
+        {
+            for (int index = group.Items.Count - 1; index >= 0; index--)
+            {
+                (string data, CellAddress cell) = group.Items[index];
+
+                if (cellsToo == true && FormulaMover.TryMoveCell(cell, change, out cell) == false)
+                {
+                    group.Items.RemoveAt(index);
+
+                    continue;
+                }
+
+                group.Items[index] = (FormulaMover.Move(data, ownSheet, change), cell);
+            }
+        }
+
+        sparklines.RemoveAll(group => group.Items.Count == 0);
+
+        if (cellsToo == false)
+        {
+            return;
+        }
+
+        for (int index = hyperlinks.Count - 1; index >= 0; index--)
+        {
+            if (FormulaMover.TryMoveCell(hyperlinks[index].Cell, change, out CellAddress cell) == false)
+            {
+                hyperlinks.RemoveAt(index);
+            }
+            else
+            {
+                hyperlinks[index] = (cell, hyperlinks[index].Link);
+            }
+        }
+
+        // Pictures, charts and shapes move and stretch with their cells; one that would lose all its cells is refused before.
+        for (int index = 0; index < drawings.Count; index++)
+        {
+            DrawingAnchor anchor = drawings[index].Anchor;
+
+            if (anchor.Absolute is not null)
+            {
+                continue;
+            }
+
+            if (anchor.Area is CellRange area && FormulaMover.TryMoveRange(area, change, out CellRange moved) == true)
+            {
+                drawings[index] = drawings[index] with { Anchor = anchor with { From = moved.First, Area = moved } };
+            }
+            else if (anchor.Area is null && FormulaMover.TryMoveCell(anchor.From, change, out CellAddress from) == true)
+            {
+                drawings[index] = drawings[index] with { Anchor = anchor with { From = from } };
+            }
+        }
+
+        for (int index = comments.Count - 1; index >= 0; index--)
+        {
+            if (FormulaMover.TryMoveCell(comments[index].Cell, change, out CellAddress commentCell) == false)
+            {
+                comments.RemoveAt(index);
+            }
+            else
+            {
+                comments[index] = comments[index] with { Cell = commentCell };
+            }
+        }
+
+        for (int index = notes.Count - 1; index >= 0; index--)
+        {
+            if (FormulaMover.TryMoveCell(notes[index].Cell, change, out CellAddress cell) == false)
+            {
+                notes.RemoveAt(index);
+            }
+            else
+            {
+                notes[index] = (cell, notes[index].Note);
+            }
+        }
+    }
+
+    /// <summary>The notes added to the sheet, in the order they were added.</summary>
+    public IReadOnlyList<(CellAddress Cell, Note Note)> Notes => notes;
+
+    /// <summary>The comment threads added, with the id each got.</summary>
+    public IReadOnlyList<(CellAddress Cell, Comment Comment, Guid Id)> Comments => comments;
+
+    /// <summary>What the comments part holds: the notes, then a note for each thread for older Excel (author tc={id}).</summary>
+    public IReadOnlyList<(CellAddress Cell, Note Note)> LegacyNotes => [.. notes, .. comments.Select(item => (item.Cell, Internal.ThreadedCommentsXml.Placeholder(item.Comment, item.Id)))];
+
+    /// <summary>Adds a comment thread; a cell has a note or a thread, not both.</summary>
+    public Result AddComment(CellAddress cell, Comment comment, IEnumerable<CellAddress> existing)
+    {
+        ArgumentNullException.ThrowIfNull(comment);
+
+        if (notes.Exists(pair => pair.Cell == cell) == true || comments.Exists(item => item.Cell == cell) == true || existing.Contains(cell) == true)
+        {
+            return Result.Conflict($"Cell {cell} (row {cell.Row}, column {cell.Column}) already has a note or a comment. A cell has one.");
+        }
+
+        if (notes.Count + comments.Count >= 65_530)
+        {
+            throw new InvalidOperationException("A sheet holds at most 65 530 notes and comments here.");
+        }
+
+        comments.Add((cell, comment, Guid.NewGuid()));
+
+        return Result.Success();
+    }
+
+    /// <summary>Adds a note; Conflict when the cell has a note or a comment, added here or in <paramref name="existing"/> (the file's).</summary>
+    public Result AddNote(CellAddress cell, Note note, IEnumerable<CellAddress> existing)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+
+        if (notes.Exists(pair => pair.Cell == cell) == true || comments.Exists(item => item.Cell == cell) == true || existing.Contains(cell) == true)
+        {
+            return Result.Conflict($"Cell {cell} (row {cell.Row}, column {cell.Column}) already has a note or a comment. A cell has one.");
+        }
+
+        if (notes.Count + comments.Count >= 65_530)
+        {
+            throw new InvalidOperationException("A sheet holds at most 65 530 notes here.");
+        }
+
+        notes.Add((cell, note));
+
+        return Result.Success();
+    }
+
+    /// <summary>The sparkline groups added to the sheet.</summary>
+    public IReadOnlyList<SparklineGroupModel> Sparklines => sparklines;
+
+    /// <summary>Changes the formulas of the rules and the data of the sparklines added to the sheet, for a sheet renamed or removed.</summary>
     public void ChangeRuleFormulas(Func<string, string> change)
     {
         for (int index = 0; index < conditionalFormats.Count; index++)
@@ -103,6 +309,88 @@ internal sealed class SheetExtras
                 conditionalFormats[index] = (range, format.WithArguments([.. format.Arguments.Select(change)]));
             }
         }
+
+        foreach (SparklineGroupModel group in sparklines)
+        {
+            for (int index = 0; index < group.Items.Count; index++)
+            {
+                group.Items[index] = (change(group.Items[index].Data), group.Items[index].Cell);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adds a group of sparklines: one per cell of the location, each over a row of the data (or a
+    /// column), paired as Excel pairs them. A column of cells takes the data's rows when there are
+    /// as many, a row of cells its columns; a single cell takes data of one row or one column.
+    /// </summary>
+    public Result AddSparklines(Sparklines group, CellRange location, string ownSheet, Func<string, bool> sheetExists)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        SheetReference data = group.Reference;
+
+        if (data.Sheet is not null && sheetExists(data.Sheet) == false)
+        {
+            return Result.NotFound($"The data {group.Data} of the sparklines is on a sheet '{data.Sheet}' that the workbook does not have.");
+        }
+
+        int cells = location.RowCount * location.ColumnCount;
+
+        if (location.RowCount > 1 && location.ColumnCount > 1)
+        {
+            return Result.Invalid($"The sparklines go in one row or one column of cells, not in {location}.");
+        }
+
+        CellRange range = data.Range;
+        bool byRow;
+
+        if (location.ColumnCount == 1 && range.RowCount == cells && (location.RowCount > 1 || range.RowCount == 1))
+        {
+            byRow = true;
+        }
+        else if (range.ColumnCount == cells && (cells > 1 || range.ColumnCount == 1))
+        {
+            byRow = false;
+        }
+        else if (range.RowCount == cells)
+        {
+            byRow = true;
+        }
+        else
+        {
+            return Result.Invalid($"The data {group.Data} has {range.RowCount} rows and {range.ColumnCount} columns, which do not match the {cells} cells of {location}. Each cell shows one row or one column of the data.");
+        }
+
+        foreach (SparklineGroupModel other in sparklines)
+        {
+            foreach ((_, CellAddress cell) in other.Items)
+            {
+                if (location.Contains(cell) == true)
+                {
+                    return Result.Conflict($"Cell {cell} (row {cell.Row}, column {cell.Column}) already has a sparkline.");
+                }
+            }
+        }
+
+        string sheet = FormulaLexer.QuoteSheet(data.Sheet ?? ownSheet) + "!";
+        List<(string Data, CellAddress Cell)> items = [];
+
+        for (int index = 0; index < cells; index++)
+        {
+            CellAddress cell = new(location.First.Row + index * Math.Sign(location.RowCount - 1), location.First.Column + index * Math.Sign(location.ColumnCount - 1));
+            CellRange part = new(new CellAddress(range.First.Row, range.First.Column + index), new CellAddress(range.Last.Row, range.First.Column + index));
+
+            if (byRow == true)
+            {
+                part = new CellRange(new CellAddress(range.First.Row + index, range.First.Column), new CellAddress(range.First.Row + index, range.Last.Column));
+            }
+
+            items.Add((sheet + part.ToString(), cell));
+        }
+
+        sparklines.Add(new SparklineGroupModel(group, items));
+
+        return Result.Success();
     }
 
     public IReadOnlyList<DrawingItem> Drawings => drawings;
@@ -221,3 +509,6 @@ internal sealed class SheetExtras
         }
     }
 }
+
+/// <summary>A group of sparklines added to a sheet, and the data each cell shows, as a formula (Data!B2:M2).</summary>
+internal sealed record SparklineGroupModel(Sparklines Definition, List<(string Data, CellAddress Cell)> Items);

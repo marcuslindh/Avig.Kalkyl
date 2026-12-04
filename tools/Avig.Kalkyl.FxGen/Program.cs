@@ -12,5 +12,8 @@ string table = File.ReadAllText(Path.Combine(root, FxGenerator.TablePath));
 string output = Path.Combine(root, FxGenerator.OutputPath);
 File.WriteAllText(output, FxGenerator.Generate(table), new System.Text.UTF8Encoding(false));
 Console.WriteLine($"Wrote {output}");
+string formulaTable = Path.Combine(root, FxGenerator.FormulaTablePath);
+File.WriteAllText(formulaTable, FxGenerator.GenerateFormulaTable(table), new System.Text.UTF8Encoding(false));
+Console.WriteLine($"Wrote {formulaTable}");
 
 return 0;

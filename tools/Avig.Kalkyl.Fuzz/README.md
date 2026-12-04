@@ -15,6 +15,7 @@ The project is not part of the package: `publish.ps1` packs only `src/Avig.Kalky
 |---|---|---|
 | `xlsx-part` | crash and invariant | One part of a valid workbook is replaced by the input. The file is read with the streaming reader and opened in the document model. It is then recalculated, changed and saved. The saved file must open and read through again, with the change and every sheet still there. Then its active content is removed and it is saved again: unless `RemoveActiveContent` refused, that file must open, with no active content and every sheet. |
 | `attribute-sweep` | crash and invariant | Every number attribute of the template (style and font indexes, row and column numbers, counts, sizes, sheet ids) gets each of 18 edge values in turn, with the harness of `xlsx-part`. About 2,000 inputs; run with `--iter 3000`. |
+| `encrypted` | crash, error kind | The template workbook encrypted with a known password (10 rounds, to stay fast) and mutated where the compound file and the encryption are: header fields, FAT and directory entries, numbers and base64 in the encryption description, and a cut file. Every input must open or give a `Result` with an error kind. |
 | `zip-raw` | crash | The bytes of the valid template workbook are mutated where the zip structure is: fields in local headers and the central directory (sizes, offsets, compression method, name lengths), a truncated file, junk in front, and repeated chunks. Each input is read with `KalkylLimits.StrictZip` on, which refuses most of them at once, and then with it off, so that the checks behind it are reached too. |
 | `formula` | crash | The formula engine gets any formula text. **Every** exception is a finding. |
 | `formula-sweep` | crash | The same harness as `formula`, but every function is called in turn with every pair of edge values. |
@@ -79,6 +80,7 @@ The first round found thirteen bugs. Later rounds found four more: deep formulas
 | `formula-shift` (night runs 2026-11-26 to 12-02) | The lexer read the second sheet of a 3D range with fewer characters than the first, so in `A1:X1$!A1` the sheet was `X1$` and `A1` a cell. And `A1:A1A` was a broken area, so `A1` became a name. | A moved formula was written as `A1:'X1$'!AP25`, which reads as a different formula, and moving it back gave `#REF!`. |
 | `zip-raw` (2026-12-02) | A central directory entry named `xl/worksheets\sheet1.xml`. The reader finds it under its slash name, but the saver marked it written under the backslash name. | It was also copied as an unknown part, so the saved file had the sheet twice and was **damaged**. Parts are now written with slashes. |
 | `xlsx-part` (corpus-check, out of memory under a 1 GiB heap) | Each array kept to `MaxArrayCells`, but `A*B` holds A, B and the result at once: three arrays of 10 million values are 1.2 GB, and a chain of them more. | **The process ran out of memory** on a formula from a file. The arrays of one formula together may now hold twice `MaxArrayCells`; past that the formula is `#NUM!`. |
+| `encrypted` (smoke, 2026-12-04, its first run) | The messages for an encryption Avig.Kalkyl does not read (another cipher, Standard encryption, a certificate) did not start with a known prefix. | `ErrorKind()` gave `Unknown`. They now start like the other password messages and give `PasswordProtected`. |
 | `formula` (smoke, 2026-12-02) | A reference that runs to the sheet's edge holds only the cells that are there, so `XFD1` on an empty sheet is an array of one row and no columns. `VLOOKUP` read its first column anyway. | `IndexOutOfRangeException`. It is now `#N/A`. |
 
 Two findings were bugs in the harness, not in the package. `excel-date` complained about the
@@ -97,6 +99,7 @@ whether the fuzzer notices. These are the results with `--seed 11`:
 | `xlsx-part` | remove the row limit in `CellXml.RowIndex` | 5 findings in 456 inputs |
 | `xlsx-part` | remove the 32,767-character check in `CellXml.Text` | 5 findings in 1,065 inputs. The first version found nothing: the long-text token rarely landed inside a cell, so the generator now puts long text in the template's own cells. |
 | `zip-raw` | remove the empty-name check in `XmlParts.CheckEntriesAsync` | 5 findings in 8,775 inputs |
+| `encrypted` | remove the bounds check in `CompoundFile.Sector` | 5 findings in 39 inputs |
 | `formula` | make `FunctionCall.TryInteger` throw instead of returning `#NUM!` | 4 findings in 20,000 inputs |
 | `formula` | raise the parser's nesting limit from 255 to 1,000,000 | the process ends with a stack overflow; run with `--trace` to keep the input |
 | `formula-sweep` | remove the empty-text check in `REPT` | 3 findings in 110,000 inputs |

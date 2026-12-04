@@ -399,7 +399,7 @@ public sealed class XlsxReader : IAsyncDisposable
 
         if (read >= 8 && header.AsSpan().SequenceEqual(OleSignature) == true)
         {
-            return Result.Invalid("The file is not an .xlsx workbook. It is either an old .xls workbook or a password-protected .xlsx; neither can be read. Save it as an unprotected .xlsx in Excel.");
+            return Result.Invalid("The file is not an .xlsx workbook. It is either an old .xls workbook, which cannot be read, or a password-protected .xlsx, which only Workbook.OpenAsync with the password reads.");
         }
 
         if (read < 4 || header.AsSpan(0, 4).SequenceEqual(ZipSignature) == false)

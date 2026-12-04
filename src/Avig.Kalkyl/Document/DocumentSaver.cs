@@ -25,6 +25,61 @@ internal static class DocumentSaver
 {
     private static readonly HashSet<string> NoShapes = new(StringComparer.Ordinal);
 
+    /// <summary>The drawing and table parts of the opened file's sheets that had rows or columns inserted or deleted, with their sheet.</summary>
+    private static async Task<Dictionary<string, (Worksheet Sheet, bool Table)>> MovedPartsAsync(Workbook book, ZipArchive original, CancellationToken cancellationToken)
+    {
+        Dictionary<string, (Worksheet Sheet, bool Table)> parts = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Worksheet sheet in book.StructureChanges.Select(pair => pair.Sheet).Distinct().Where(sheet => sheet.Source is not null && book.Sheets.Contains(sheet) == true))
+        {
+            string sheetPath = sheet.Source!.Path;
+
+            foreach ((string type, string target) in (await XmlParts.ReadRelationshipsAsync(original, Ooxml.RelationshipsPath(sheetPath), cancellationToken)).Values)
+            {
+                if (type.EndsWith("/drawing", StringComparison.Ordinal) == true)
+                {
+                    parts[Ooxml.ResolveTarget(sheetPath, target)] = (sheet, false);
+                }
+                else if (type.EndsWith("/table", StringComparison.Ordinal) == true || type == ThreadedCommentsXml.ThreadedRelationship)
+                {
+                    parts[Ooxml.ResolveTarget(sheetPath, target)] = (sheet, true);
+                }
+            }
+        }
+
+        return parts;
+    }
+
+    /// <summary>Copies a drawing or table part of a sheet with its anchors or ranges moved by the rows and columns inserted and deleted.</summary>
+    private static async Task CopyMovedAsync(ZipArchiveEntry entry, Stream target, Worksheet sheet, bool table, CancellationToken cancellationToken)
+    {
+        XDocument document;
+
+        await using (Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken))
+        {
+            using XmlReader reader = XmlParts.CreateReader(stream);
+            document = await XDocument.LoadAsync(reader, LoadOptions.None, cancellationToken);
+        }
+
+        List<Formulas.FormulaMover.Change> moves = sheet.Workbook.CurrentStructureChanges();
+
+        if (document.Root is XElement threads && threads.Name.LocalName == "ThreadedComments")
+        {
+            StructureXml.MoveSheetElement(threads, sheet.Name, moves);
+        }
+        else if (document.Root is XElement root && table == true)
+        {
+            StructureXml.MoveTable(root, sheet.Name, moves);
+        }
+        else if (document.Root is XElement drawing)
+        {
+            StructureXml.MoveDrawing(drawing, sheet.Name, moves);
+        }
+
+        await using XmlWriter writer = XmlWriter.Create(target, new XmlWriterSettings { Async = true, Encoding = new UTF8Encoding(false) });
+        await document.SaveAsync(writer, cancellationToken);
+    }
+
     /// <summary>The parts of an opened file that name sheets in formulas or attributes: charts (c:f) and pivot caches (worksheetSource).</summary>
     private static bool RefersToSheetsByName(string partName)
     {
@@ -59,6 +114,8 @@ internal static class DocumentSaver
         {
             formula.Value = book.ApplySheetNameChanges(formula.Value);
         }
+
+        StructureXml.MoveChart(document, book.CurrentStructureChanges());
 
         foreach (XElement source in document.Descendants().Where(element => element.Name.LocalName == "worksheetSource").ToList())
         {
@@ -100,6 +157,8 @@ internal static class DocumentSaver
 
     public static async Task SaveAsync(Workbook book, Stream output, CancellationToken cancellationToken)
     {
+        book.TableList.Refresh();
+
         // The pivot tables the package added are written as their sources are now.
         book.RenderPivotTables();
         await using ZipArchive archive = await ZipArchive.CreateAsync(output, ZipArchiveMode.Create, true, null, cancellationToken);
@@ -165,7 +224,7 @@ internal static class DocumentSaver
             NewSheet part = new(sheet, "xl/worksheets/sheet" + number + ".xml", "worksheets/sheet" + number + ".xml", "rId" + number, sheet.Index + 1);
             parts.Add(part);
             (string? drawingId, List<string> linkIds, string? slicersId) = await WriteNewSheetRelationshipsAsync(archive, drawings, pivots, sheet, part.Path, cancellationToken);
-            await WritePartAsync(archive, part.Path, xml => WriteNewSheetAsync(xml, sheet, styles, sheet.Index == 0, false, drawingId, linkIds, slicersId), cancellationToken);
+            await WritePartAsync(archive, part.Path, xml => WriteNewSheetAsync(xml, sheet, styles, sheet.Index == 0, false, drawingId, linkIds, slicersId, TableIds(pivots, sheet), LegacyDrawingId(pivots, sheet)), cancellationToken);
         }
 
         await WritePartAsync(archive, "xl/styles.xml", styles.WriteAsync, cancellationToken);
@@ -223,7 +282,8 @@ internal static class DocumentSaver
 
         Dictionary<Worksheet, int> sheetIds = SheetIds(book, original, nextSheetId);
         PivotPackage pivots = new(archive, partPaths);
-        await pivots.WriteAsync(book, styles, sheet => sheetIds[sheet], cancellationToken);
+        await pivots.WriteAsync(book, styles, sheet => sheetIds[sheet], cancellationToken, original);
+        written.UnionWith(pivots.ReplacedPaths);
 
         foreach (Worksheet sheet in book.Sheets)
         {
@@ -263,7 +323,7 @@ internal static class DocumentSaver
                     firstPriority = await MaxPriorityAsync(sheetEntry, cancellationToken) + 1;
                 }
 
-                await WritePartAsync(archive, sheetPartName, xml => WritePatchedSheetAsync(xml, sheetEntry, sheet, styles, book.Uses1904Dates, new SheetTargets(drawingId, linkIds, slicersId), firstPriority, removal, cancellationToken), cancellationToken);
+                await WritePartAsync(archive, sheetPartName, xml => WritePatchedSheetAsync(xml, sheetEntry, sheet, styles, book.Uses1904Dates, new SheetTargets(drawingId, linkIds, slicersId, TableIds(pivots, sheet), LegacyDrawingId(pivots, sheet)), firstPriority, removal, cancellationToken), cancellationToken);
 
                 continue;
             }
@@ -297,7 +357,7 @@ internal static class DocumentSaver
                 written.Add(Ooxml.RelationshipsPath(part.Path));
             }
 
-            await WritePartAsync(archive, part.Path, xml => WriteNewSheetAsync(xml, sheet, styles, false, book.Uses1904Dates, newDrawingId, newLinkIds, newSlicersId), cancellationToken);
+            await WritePartAsync(archive, part.Path, xml => WriteNewSheetAsync(xml, sheet, styles, false, book.Uses1904Dates, newDrawingId, newLinkIds, newSlicersId, TableIds(pivots, sheet), LegacyDrawingId(pivots, sheet)), cancellationToken);
         }
 
         string? addedStylesId = null;
@@ -356,6 +416,7 @@ internal static class DocumentSaver
         await WritePartAsync(archive, workbookPath, xml => WritePatchedWorkbookAsync(xml, workbookEntry!, book, added, hasFormulas, sheetList, removal, pivots, pivotIds, cancellationToken), cancellationToken);
         await WritePartAsync(archive, workbookRelsPath, xml => WritePatchedWorkbookRelationshipsAsync(xml, original, workbookRelsPath, added, addedStylesId, book.DropsVba, removal.RemovedIds(workbookPath), pivots, pivotIds, metadata, cancellationToken), cancellationToken);
         await WritePartAsync(archive, "[Content_Types].xml", xml => WritePatchedContentTypesAsync(xml, original, book, workbookPath, added, calcChainPath, addedStylesId is not null, stylesPath, drawings, pivots, removal, metadata, cancellationToken), cancellationToken);
+        Dictionary<string, (Worksheet Sheet, bool Table)> movedParts = await MovedPartsAsync(book, original, cancellationToken);
 
         foreach (ZipArchiveEntry entry in original.Entries)
         {
@@ -396,7 +457,14 @@ internal static class DocumentSaver
                 continue;
             }
 
-            if (book.SheetNameChanges.Count > 0 && RefersToSheetsByName(name) == true)
+            if (movedParts.TryGetValue(name, out (Worksheet Sheet, bool Table) owner) == true)
+            {
+                await CopyMovedAsync(entry, target, owner.Sheet, owner.Table, cancellationToken);
+
+                continue;
+            }
+
+            if ((book.SheetNameChanges.Count > 0 || book.StructureChanges.Count > 0) && RefersToSheetsByName(name) == true)
             {
                 bool refresh = book.RefreshPivotTablesOnOpen == true && book.Pivots.Loaded.CacheDefinitionPaths.Contains(name, StringComparer.OrdinalIgnoreCase) == true;
                 await CopyWithSheetNamesAsync(entry, target, book, refresh, cancellationToken);
@@ -501,6 +569,7 @@ internal static class DocumentSaver
                 string id = "rId" + SheetXml.Text(number);
                 number++;
                 relationships.Add(new PartRelationship(id, type, target));
+                parts.Ids[target] = id;
 
                 if (string.Equals(target, parts.SlicersTarget, StringComparison.Ordinal) == true)
                 {
@@ -574,6 +643,7 @@ internal static class DocumentSaver
             {
                 string pivotId = DrawingPackage.NextId(ids);
                 added.Add(new PartRelationship(pivotId, type, target));
+                parts.Ids[target] = pivotId;
 
                 if (string.Equals(target, parts.SlicersTarget, StringComparison.Ordinal) == true)
                 {
@@ -602,9 +672,33 @@ internal static class DocumentSaver
 
     /// <summary>
     /// What a saved sheet refers to through its .rels: the drawing (null when none is new), the
-    /// web links, in order, and the slicers part (null when the sheet gets no slicers).
+    /// web links, in order, and the slicers part (null when the sheet gets no slicers), and the new tables.
     /// </summary>
-    private sealed record SheetTargets(string? DrawingId, IReadOnlyList<string> LinkIds, string? SlicersId);
+    private sealed record SheetTargets(string? DrawingId, IReadOnlyList<string> LinkIds, string? SlicersId, IReadOnlyList<string> TableIds, string? LegacyDrawingId);
+
+    /// <summary>The relationship id of a new VML drawing for the sheet's notes, once its .rels is written; null when it has none.</summary>
+    private static string? LegacyDrawingId(PivotPackage pivots, Worksheet sheet)
+    {
+        string? id = null;
+
+        if (pivots.Sheets.TryGetValue(sheet, out SheetPivotParts? parts) == true && parts.LegacyDrawingTarget is string target)
+        {
+            id = parts.Ids[target];
+        }
+
+        return id;
+    }
+
+    /// <summary>The relationship ids of the tables added to a sheet, once its .rels is written.</summary>
+    private static IReadOnlyList<string> TableIds(PivotPackage pivots, Worksheet sheet)
+    {
+        if (pivots.Sheets.TryGetValue(sheet, out SheetPivotParts? parts) == true)
+        {
+            return parts.TableIds;
+        }
+
+        return [];
+    }
 
     /// <summary>
     /// The sheetId each sheet gets in the saved file: its own for a sheet the file had, and the
@@ -701,40 +795,130 @@ internal static class DocumentSaver
         return max;
     }
 
-    private static async Task WriteNewSheetAsync(XmlWriter xml, Worksheet sheet, StyleRegistry styles, bool selected, bool uses1904, string? drawingId, IReadOnlyList<string> linkIds, string? slicersId)
+    private static async Task WriteNewSheetAsync(XmlWriter xml, Worksheet sheet, StyleRegistry styles, bool selected, bool uses1904, string? drawingId, IReadOnlyList<string> linkIds, string? slicersId, IReadOnlyList<string> tableIds, string? legacyDrawingId)
     {
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "worksheet", Ooxml.SpreadsheetNamespace);
         await xml.WriteAttributeStringAsync("xmlns", "r", null, Ooxml.RelationshipsNamespace);
-        await SheetXml.WriteSheetPropertiesAsync(xml, sheet.View.TabColor);
+        await SheetXml.WriteSheetPropertiesAsync(xml, sheet.View.TabColor, null, sheet.PageSetup?.FitsToPage);
         await SheetXml.WriteSheetViewsAsync(xml, selected, sheet.FrozenRows, sheet.FrozenColumns, sheet.View);
+        (int rowLevel, int columnLevel) = sheet.OutlineLevels();
+
+        if (rowLevel > 0 || columnLevel > 0)
+        {
+            await SheetXml.WriteSheetFormatAsync(xml, rowLevel, columnLevel, null);
+        }
+
         await SheetXml.WriteColumnsAsync(xml, sheet.Columns);
         await WriteSheetDataAsync(xml, sheet, styles, Ooxml.SpreadsheetNamespace, uses1904);
 
+        // A copy of an opened sheet writes the parts of the file's sheet it took as they are, in their places.
+        List<XElement> copied = CopiedElementsOf(sheet);
+
+        async Task WriteCopiedAsync(string name)
+        {
+            foreach (XElement element in copied.Where(element => element.Name.LocalName == name))
+            {
+                await element.WriteToAsync(xml, CancellationToken.None);
+            }
+        }
+
+        if (sheet.Protection is not null)
+        {
+            await ProtectionXml.WriteAsync(xml, sheet.Protection);
+        }
+        else
+        {
+            await WriteCopiedAsync("sheetProtection");
+        }
+
+        await WriteCopiedAsync("protectedRanges");
+
         if (TryGetFilterEnd(sheet, out CellAddress end) == true)
         {
-            await SheetXml.WriteAutoFilterAsync(xml, end);
+            await SheetXml.WriteAutoFilterAsync(xml, end, sheet.FilterColumns);
         }
+
+        await sheet.Merges.WriteAsync(xml);
+        await WriteCopiedAsync("conditionalFormatting");
 
         if (sheet.Extras.ConditionalFormats.Count > 0)
         {
-            await ConditionalFormatXml.WriteAsync(xml, sheet.Extras.ConditionalFormats, styles, 1);
+            int firstPriority = 1;
+
+            foreach (XElement rule in copied.SelectMany(element => element.Descendants()).Where(element => element.Name.LocalName == "cfRule"))
+            {
+                if (int.TryParse((string?)rule.Attribute("priority"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int priority) == true)
+                {
+                    firstPriority = Math.Max(firstPriority, priority + 1);
+                }
+            }
+
+            await ConditionalFormatXml.WriteAsync(xml, sheet.Extras.ConditionalFormats, styles, firstPriority);
         }
+
+        await WriteCopiedAsync("dataValidations");
+        XElement? copiedLinks = copied.Find(element => element.Name.LocalName == "hyperlinks");
 
         if (sheet.Extras.Hyperlinks.Count > 0)
         {
-            await SheetXml.WriteHyperlinksAsync(xml, sheet.Extras.Hyperlinks, linkIds);
+            await SheetXml.WriteHyperlinksAsync(xml, sheet.Extras.Hyperlinks, linkIds, copiedLinks);
         }
+        else if (copiedLinks is not null)
+        {
+            await copiedLinks.WriteToAsync(xml, CancellationToken.None);
+        }
+
+        if (sheet.PageSetup is not null)
+        {
+            await PageSetupXml.WriteAllAsync(xml, sheet.PageSetup);
+        }
+        else
+        {
+            foreach (string element in PageSetupXml.Elements)
+            {
+                await WriteCopiedAsync(element);
+            }
+        }
+
+        await WriteCopiedAsync("ignoredErrors");
 
         if (drawingId is not null)
         {
             await DrawingXml.WriteSheetDrawingAsync(xml, drawingId);
         }
 
-        if (slicersId is not null)
+        if (legacyDrawingId is not null)
+        {
+            await NotesXmlWriter.WriteLegacyDrawingAsync(xml, legacyDrawingId);
+        }
+
+        if (tableIds.Count > 0)
+        {
+            await TableXml.WriteTablePartsAsync(xml, tableIds, null);
+        }
+
+        List<XElement> copiedExtensions = [.. copied.Where(element => element.Name.LocalName == "extLst").SelectMany(element => element.Elements())];
+
+        if (slicersId is not null || sheet.Extras.Sparklines.Count > 0 || copiedExtensions.Count > 0)
         {
             await xml.WriteStartElementAsync(null, "extLst", null);
-            await PivotXml.WriteSheetSlicerListAsync(xml, slicersId);
+
+            foreach (XElement extension in copiedExtensions)
+            {
+                await extension.WriteToAsync(xml, CancellationToken.None);
+            }
+
+            if (slicersId is not null)
+            {
+                await PivotXml.WriteSheetSlicerListAsync(xml, slicersId);
+            }
+
+            if (sheet.Extras.Sparklines.Count > 0)
+            {
+                await SparklineXml.Extension(sheet.Extras.Sparklines).WriteToAsync(xml, CancellationToken.None);
+            }
+
             await xml.WriteEndElementAsync();
         }
 
@@ -742,11 +926,73 @@ internal static class DocumentSaver
         await xml.WriteEndDocumentAsync();
     }
 
+    /// <summary>The parts of the file's sheet a copy took, with the sheet renames and the row and column changes made since the copy.</summary>
+    private static List<XElement> CopiedElementsOf(Worksheet sheet)
+    {
+        Workbook book = sheet.Workbook;
+        List<Formulas.FormulaMover.Change> moves = [.. book.StructureChanges.Skip(sheet.CopiedAt.Changes).Where(pair => book.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
+        List<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames = [.. book.SheetNameChanges.Skip(sheet.CopiedAt.Renames)];
+        List<XElement> elements = [];
+
+        foreach (XElement original in sheet.CopiedElements)
+        {
+            XElement element = new(original);
+
+            foreach (XElement formula in element.DescendantsAndSelf().Where(item => item.Name.LocalName is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false).ToList())
+            {
+                foreach ((string oldName, string? newName, IReadOnlyList<string> order) in renames)
+                {
+                    formula.Value = Formulas.SheetNames.Rename(formula.Value, oldName, newName, order);
+                }
+            }
+
+            if (StructureXml.MoveSheetElement(element, sheet.Name, moves) == true)
+            {
+                elements.Add(element);
+            }
+        }
+
+        return elements;
+    }
+
+    /// <summary>The names local to the sheets copied from an opened file's, as definedName elements with the copy's position.</summary>
+    private static List<string> CopiedNames(Workbook book, SheetList sheetList)
+    {
+        List<string> names = [];
+
+        for (int position = 0; position < sheetList.Slots.Count; position++)
+        {
+            if (sheetList.Slots[position].Model is not Worksheet sheet)
+            {
+                continue;
+            }
+
+            List<Formulas.FormulaMover.Change> moves = [.. book.StructureChanges.Skip(sheet.CopiedAt.Changes).Where(pair => book.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
+
+            foreach ((string name, string copied) in sheet.CopiedNames)
+            {
+                string formula = copied;
+
+                foreach ((string oldName, string? newName, IReadOnlyList<string> order) in book.SheetNameChanges.Skip(sheet.CopiedAt.Renames))
+                {
+                    formula = Formulas.SheetNames.Rename(formula, oldName, newName, order);
+                }
+
+                formula = StructureXml.MoveFormula(formula, sheet.Name, moves);
+                names.Add("<definedName name=\"" + System.Security.SecurityElement.Escape(name) + "\" localSheetId=\"" + SheetXml.Text(position) + "\">" + System.Security.SecurityElement.Escape(formula) + "</definedName>");
+            }
+        }
+
+        return names;
+    }
+
     private static async Task WritePatchedSheetAsync(XmlWriter xml, ZipArchiveEntry entry, Worksheet sheet, StyleRegistry styles, bool uses1904, SheetTargets targets, int firstPriority, ActiveContentRemoval removal, CancellationToken cancellationToken)
     {
         string? drawingId = targets.DrawingId;
         string? slicersId = targets.SlicersId;
+        bool sparklines = sheet.Extras.Sparklines.Count > 0;
         SheetSource source = sheet.Source!;
+        List<Formulas.FormulaMover.Change> moves = sheet.Workbook.CurrentStructureChanges();
         IReadOnlySet<string> removedIds = removal.RemovedIds(entry.FullName.Replace('\\', '/'));
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
         using XmlReader reader = XmlParts.CreateReader(stream);
@@ -773,14 +1019,59 @@ internal static class DocumentSaver
             patches["sheetViews"] = original => SheetXml.WriteSheetViewsAsync(xml, source.TabSelected, sheet.FrozenRows, sheet.FrozenColumns, sheet.View, original);
         }
 
-        if (sheet.TabColorChanged == true)
+        if (sheet.OutlineChanged == true)
         {
-            patches["sheetPr"] = original => SheetXml.WriteSheetPropertiesAsync(xml, sheet.View.TabColor, original);
+            (int rowLevel, int columnLevel) = sheet.OutlineLevels();
+            patches["sheetFormatPr"] = original => SheetXml.WriteSheetFormatAsync(xml, rowLevel, columnLevel, original);
+        }
+
+        if (sheet.TabColorChanged == true || sheet.PageSetupChanged == true)
+        {
+            bool? fitToPage = null;
+
+            if (sheet.PageSetupChanged == true)
+            {
+                fitToPage = sheet.PageSetup?.FitsToPage == true;
+            }
+
+            patches["sheetPr"] = original => SheetXml.WriteSheetPropertiesAsync(xml, sheet.View.TabColor, original, fitToPage);
+        }
+
+        if (sheet.MergesChanged == true)
+        {
+            replacements["mergeCells"] = () => sheet.Merges.WriteAsync(xml);
+        }
+
+        if (sheet.ProtectionChanged == true)
+        {
+            replacements["sheetProtection"] = () => WriteProtectionAsync(xml, sheet.Protection);
+        }
+
+        // New print settings replace the file's, element by element; none left means none.
+        if (sheet.PageSetupChanged == true)
+        {
+            foreach (string element in PageSetupXml.Elements)
+            {
+                replacements[element] = () => WritePageElementAsync(xml, sheet.PageSetup, element);
+            }
+        }
+
+        if (targets.TableIds.Count > 0)
+        {
+            patches["tableParts"] = original => TableXml.WriteTablePartsAsync(xml, targets.TableIds, original);
         }
 
         if (sheet.Extras.Hyperlinks.Count > 0)
         {
-            patches["hyperlinks"] = original => SheetXml.WriteHyperlinksAsync(xml, sheet.Extras.Hyperlinks, targets.LinkIds, original);
+            patches["hyperlinks"] = original =>
+            {
+                if (original is not null && StructureXml.MoveSheetElement(original, sheet.Name, moves) == false)
+                {
+                    original = null;
+                }
+
+                return SheetXml.WriteHyperlinksAsync(xml, sheet.Extras.Hyperlinks, targets.LinkIds, original);
+            };
         }
 
         foreach ((string name, Func<XElement?, Task> patch) in patches)
@@ -801,6 +1092,11 @@ internal static class DocumentSaver
         if (drawingId is not null)
         {
             replacements["drawing"] = () => DrawingXml.WriteSheetDrawingAsync(xml, drawingId);
+        }
+
+        if (targets.LegacyDrawingId is string legacyDrawingId)
+        {
+            replacements["legacyDrawing"] = () => NotesXmlWriter.WriteLegacyDrawingAsync(xml, legacyDrawingId);
         }
 
         // New rules go after the sheet's own: they are pending like the replacements, so they are
@@ -848,20 +1144,35 @@ internal static class DocumentSaver
                     continue;
                 }
 
-                // The slicers go into the sheet's own extension list, next to what it has.
-                if (slicersId is not null && name == "extLst")
+                // The slicers and sparklines go into the sheet's own extension list, next to what it has.
+                if ((slicersId is not null || sparklines == true) && name == "extLst")
                 {
                     XElement extensions = (XElement)await XNode.ReadFromAsync(reader, cancellationToken);
                     RenameSheetsIn(extensions, sheet.Workbook);
+
+                    if (StructureXml.MoveSheetElement(extensions, sheet.Name, moves) == false)
+                    {
+                        extensions = new XElement(extensions.Name);
+                    }
 
                     if (removal.IsActive == true && ActiveContentRemoval.Clean(extensions, removedIds, NoShapes) == false)
                     {
                         extensions = new XElement(extensions.Name);
                     }
 
-                    AddExtension(extensions, PivotXml.SheetSlicerListUri, "slicerList", "slicer", slicersId);
+                    if (slicersId is not null)
+                    {
+                        AddExtension(extensions, PivotXml.SheetSlicerListUri, "slicerList", "slicer", slicersId);
+                    }
+
+                    if (sparklines == true)
+                    {
+                        AddSparklines(extensions, sheet.Extras.Sparklines);
+                    }
+
                     await extensions.WriteToAsync(xml, cancellationToken);
                     slicersId = null;
+                    sparklines = false;
 
                     continue;
                 }
@@ -888,10 +1199,18 @@ internal static class DocumentSaver
                 // follow a sheet renamed or removed since the file was opened, as Excel's do.
                 bool renames = sheet.Workbook.SheetNameChanges.Count > 0 && name is "conditionalFormatting" or "dataValidations" or "extLst";
 
-                if (removal.IsActive == true || renames == true)
+                // Rows and columns inserted or deleted move what the file keeps of its own over cells.
+                bool moved = moves.Count > 0 && name is "conditionalFormatting" or "dataValidations" or "hyperlinks" or "extLst" or "protectedRanges" or "ignoredErrors";
+
+                if (removal.IsActive == true || renames == true || moved == true)
                 {
                     XElement element = (XElement)await XNode.ReadFromAsync(reader, cancellationToken);
                     RenameSheetsIn(element, sheet.Workbook);
+
+                    if (StructureXml.MoveSheetElement(element, sheet.Name, moves) == false)
+                    {
+                        continue;
+                    }
 
                     if (removal.IsActive == false || ActiveContentRemoval.Clean(element, removedIds, NoShapes) == true)
                     {
@@ -907,10 +1226,20 @@ internal static class DocumentSaver
 
         await WritePendingBeforeAsync(replacements, int.MaxValue, SheetXml.OrderOf);
 
-        if (slicersId is not null)
+        if (slicersId is not null || sparklines == true)
         {
             await xml.WriteStartElementAsync(null, "extLst", null);
-            await PivotXml.WriteSheetSlicerListAsync(xml, slicersId);
+
+            if (slicersId is not null)
+            {
+                await PivotXml.WriteSheetSlicerListAsync(xml, slicersId);
+            }
+
+            if (sparklines == true)
+            {
+                await SparklineXml.Extension(sheet.Extras.Sparklines).WriteToAsync(xml, cancellationToken);
+            }
+
             await xml.WriteEndElementAsync();
         }
 
@@ -961,6 +1290,27 @@ internal static class DocumentSaver
     }
 
     /// <summary>Writes the pending elements that belong before an element of the given order, in schema order.</summary>
+    /// <summary>
+    /// The new sparkline groups in a sheet's own extension list: in its x14 sparklineGroups when it
+    /// has one, after the groups there, or in an ext of their own.
+    /// </summary>
+    private static void AddSparklines(XElement extensions, IReadOnlyList<SparklineGroupModel> groups)
+    {
+        XElement? existing = extensions.Elements()
+            .Where(element => element.Name.LocalName == "ext" && (string?)element.Attribute("uri") == SparklineXml.ExtensionUri)
+            .Elements()
+            .FirstOrDefault(element => element.Name.LocalName == "sparklineGroups");
+
+        if (existing is not null)
+        {
+            existing.Add(groups.Select(SparklineXml.Group));
+
+            return;
+        }
+
+        extensions.Add(SparklineXml.Extension(groups));
+    }
+
     private static async Task WritePendingBeforeAsync(Dictionary<string, Func<Task>> pending, int order, Func<string, int> orderOf)
     {
         foreach (string name in pending.Keys.Where(key => orderOf(key) < order).OrderBy(orderOf).ToList())
@@ -974,7 +1324,7 @@ internal static class DocumentSaver
     {
         if (TryGetFilterEnd(sheet, out CellAddress end) == true)
         {
-            await SheetXml.WriteAutoFilterAsync(xml, end);
+            await SheetXml.WriteAutoFilterAsync(xml, end, sheet.FilterColumns);
         }
     }
 
@@ -1074,6 +1424,7 @@ internal static class DocumentSaver
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "workbook", Ooxml.SpreadsheetNamespace);
         await xml.WriteAttributeStringAsync("xmlns", "r", null, Ooxml.RelationshipsNamespace);
+        await WriteWorkbookProtectionAsync(xml, book.Protection);
         await xml.WriteStartElementAsync(null, "bookViews", null);
         await xml.WriteElementStringAsync(null, "workbookView", null, string.Empty);
         await xml.WriteEndElementAsync();
@@ -1122,12 +1473,17 @@ internal static class DocumentSaver
         Dictionary<string, Func<Task>> pending = new(StringComparer.Ordinal)
         {
             ["sheets"] = () => WriteSheetListAsync(xml, sheetList, added, relationshipsNamespace),
-            ["definedNames"] = () => WriteFilterNamesAsync(xml, book, sheetList, SlicerNames(pivots), true),
+            ["definedNames"] = () => WriteFilterNamesAsync(xml, book, sheetList, [.. SlicerNames(pivots), .. CopiedNames(book, sheetList)], true),
         };
 
         if (hasFormulas == true)
         {
             pending["calcPr"] = () => WriteCalcPropertiesAsync(xml, null);
+        }
+
+        if (book.ProtectionChanged == true)
+        {
+            pending["workbookProtection"] = () => WriteWorkbookProtectionAsync(xml, book.Protection);
         }
 
         if (pivots.PivotCaches.Count > 0)
@@ -1183,7 +1539,7 @@ internal static class DocumentSaver
 
                     case "definedNames":
                         pending.Remove(name);
-                        await CopyDefinedNamesAsync(xml, reader, book, sheetList, removal, SlicerNames(pivots));
+                        await CopyDefinedNamesAsync(xml, reader, book, sheetList, removal, [.. SlicerNames(pivots), .. CopiedNames(book, sheetList)]);
 
                         break;
 
@@ -1230,6 +1586,13 @@ internal static class DocumentSaver
                     case "extLst" when pivots.SlicerCaches.Count > 0:
                         pending.Remove(name);
                         await WriteWorkbookExtensionsAsync(xml, (XElement)await XNode.ReadFromAsync(reader, cancellationToken), pivots, pivotIds, cancellationToken);
+
+                        break;
+
+                    case "workbookProtection" when book.ProtectionChanged == true:
+                        pending.Remove(name);
+                        await WriteWorkbookProtectionAsync(xml, book.Protection);
+                        await reader.SkipAsync();
 
                         break;
 
@@ -1438,7 +1801,8 @@ internal static class DocumentSaver
                     keep = sheetList.TryMapOriginal(localSheet, out written);
                 }
 
-                bool replace = isFilter == true && keep == true && IsFilterChanged(sheetList, written) == true;
+                bool replace = (isFilter == true && keep == true && IsFilterChanged(sheetList, written) == true)
+                    || (keep == true && IsPrintNameReplaced(sheetList, reader.GetAttribute("name"), written) == true);
 
                 if (isFilter == true && keep == true)
                 {
@@ -1489,6 +1853,25 @@ internal static class DocumentSaver
                 {
                     name.Value = renamed;
                     changed = true;
+                }
+
+                // Rows and columns inserted or deleted since: the name follows its cells, as in the model.
+                if (book.StructureChanges.Count > 0)
+                {
+                    string? scope = null;
+
+                    if (hasSheet == true && written >= 0 && written < sheetList.Slots.Count && sheetList.Slots[written].Model is Worksheet local)
+                    {
+                        scope = local.Name;
+                    }
+
+                    string moved = StructureXml.MoveFormula(name.Value, scope, book.CurrentStructureChanges());
+
+                    if (string.Equals(moved, name.Value, StringComparison.Ordinal) == false)
+                    {
+                        name.Value = moved;
+                        changed = true;
+                    }
                 }
 
                 if (changed == true)
@@ -1559,9 +1942,57 @@ internal static class DocumentSaver
         return false;
     }
 
+    private static Task WriteWorkbookProtectionAsync(XmlWriter xml, WorkbookProtection? protection)
+    {
+        if (protection is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return ProtectionXml.WriteWorkbookAsync(xml, protection);
+    }
+
+    private static Task WriteProtectionAsync(XmlWriter xml, SheetProtection? protection)
+    {
+        if (protection is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return ProtectionXml.WriteAsync(xml, protection);
+    }
+
+    private static Task WritePageElementAsync(XmlWriter xml, PageSetup? setup, string element)
+    {
+        if (setup is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return PageSetupXml.WriteElementAsync(xml, setup, element);
+    }
+
+    /// <summary>Whether a print name of the file belongs to a sheet whose print settings were set since, which replaces it.</summary>
+    private static bool IsPrintNameReplaced(SheetList sheetList, string? name, int written)
+    {
+        return name is PageSetupXml.PrintArea or PageSetupXml.PrintTitles
+            && written >= 0 && written < sheetList.Slots.Count && sheetList.Slots[written].Model is Worksheet sheet && sheet.PageSetupChanged == true;
+    }
+
+    /// <summary>
+    /// definedNames: the names kept from the file, the filter names (_xlnm._FilterDatabase) and the
+    /// print names (_xlnm.Print_Area, _xlnm.Print_Titles) of the sheets that need them written.
+    /// </summary>
     private static async Task WriteFilterNamesAsync(XmlWriter xml, Workbook book, SheetList sheetList, List<string> kept, bool all, HashSet<int>? present = null)
     {
         List<(int Index, string Range)> filters = [];
+        List<(int Index, string Name, string Formula)> printNames = [];
+
+        foreach (Worksheet sheet in book.Sheets.Where(sheet => sheet.PageSetup is not null && (all == true || sheet.PageSetupChanged == true || sheet.Source is null)))
+        {
+            int position = sheetList.WrittenIndexOf(sheet);
+            printNames.AddRange(PageSetupXml.Names(sheet.PageSetup!, sheet.Name).Select(name => (position, name.Name, name.Formula)));
+        }
 
         foreach (Worksheet sheet in book.Sheets)
         {
@@ -1574,7 +2005,7 @@ internal static class DocumentSaver
             }
         }
 
-        if (kept.Count == 0 && filters.Count == 0)
+        if (kept.Count == 0 && filters.Count == 0 && printNames.Count == 0)
         {
             return;
         }
@@ -1584,6 +2015,15 @@ internal static class DocumentSaver
         foreach (string raw in kept)
         {
             await xml.WriteRawAsync(raw);
+        }
+
+        foreach ((int index, string name, string formula) in printNames)
+        {
+            await xml.WriteStartElementAsync(null, "definedName", null);
+            await xml.WriteAttributeStringAsync(null, "name", null, name);
+            await xml.WriteAttributeStringAsync(null, "localSheetId", null, SheetXml.Text(index));
+            await xml.WriteStringAsync(formula);
+            await xml.WriteEndElementAsync();
         }
 
         foreach ((int index, string range) in filters)

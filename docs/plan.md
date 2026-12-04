@@ -47,11 +47,54 @@ Alla fem milstolparna ska vara klara innan 1.0.0 släpps (beslut 2026-11-23, se 
 Kvarstående avvikelser:
 
 - **Två fel samtidigt:** när två argument är fel samtidigt väljer Excel ibland det andra felet. Det gäller till exempel BITAND, DEC2BIN, DELTA, F.DIST, T.DIST och DECIMAL.
-- **CHOOSE:** med en matris som index över referenser ger CHOOSE `#VALUE!`.
 - **Tal som blir text** (`1/3&""`) skrivs alltid med punkt. `Workbook.Culture` styr bara hur text läses som tal.
 - **Formler som Excel vägrar:** motorn räknar ut formler som Excel inte låter en skriva in, som RANK med en matris och IFS med ett udda antal argument.
 
 TEXT, DOLLAR och FIXED gick inte att jämföra, eftersom Excel på maskinen är svenskt och formatkoderna där är lokala.
+
+2026-12-04, senare: automatisk kolumnbredd (`AutoFitColumns`, `SheetWriter.FitWidth`; teckenbredder ur typsnitten via
+`tools/Avig.Kalkyl.FontGen`, modellen anpassad mot Excels AutoFit för 66 texter, högst ~5 px för smal), sammanslagna
+celler i båda skrivarna (filens läses in), kopiering av blad och områden (`CopySheet`, `CopyRange`), CSV in och ut,
+sortering i Excels ordning och filter med värden eller villkor (facit: Excel med svenska inställningar, samma ordning
+och samma dolda rader), Excel 365:s trådade kommentarer (`AddComment`, läses och läggs till i en fils egna delar),
+arbetsboksskydd (`Workbook.Protection`) och lösenordskrypterade filer (`Workbook.Password`, `OpenAsync(path,
+password)`: Agile Encryption i en egen CFB-läsare och -skrivare; Excel öppnar filerna med rätt lösenord och vägrar
+fel, och Excels krypterade filer öppnas här). Infoga/ta bort flyttar nu också filens sammanslagningar, regler,
+verifiering, länkar, anteckningar (comments och VML), trådar, ritningsankare, diagramformler och tabeller (rader),
+som Excel gjorde för samma fil via COM; definierade namn i en öppnad fil följer nu också med när den sparas.
+Kvar som vägras: pivotdata, data för diagram från `AddChart`, kolumner inuti en tabell från fil, utsnitt och äldre
+matrisformler från fil.
+
+2026-12-04: rader och kolumner (höjd, dolt, gruppering), utskrift (`PageSetup`: orientering, papper,
+anpassning, marginaler, sidhuvud/sidfot, utskriftsområde, rubrikrader, sidbrytningar), bladskydd med Excels
+SHA-512-lösenord och olåsta celler, anteckningar (också tillagda i en fils egna), och infoga/ta bort rader och
+kolumner med formler, namn, tabeller, regler, länkar, sparklines, anteckningar och utskrift som följer med.
+Formlerna efter infoga/ta bort är Excels för 26 formler och fyra operationer. Infoga/ta bort vägrar (`Invalid`)
+ett blad med ritningar, diagram- eller pivotdata, eller med sammanslagna celler, regler, verifiering, länkar,
+anteckningar, tabeller eller äldre matrisformler från en fil: de flyttas inte än.
+
+2026-12-03, ännu senare: formler som text kontrolleras när koden kompilerar. `FormulaAnalyzer` (med i
+paketet) ger KALK010 för en okänd funktion (varning, eftersom en namngiven LAMBDA anropas likadant),
+KALK011 för fel antal argument och KALK012 för en formel som inte går att läsa, från samma tabell som Fx.
+Refaktoreringen "Build the formula with Fx" gör om texten till Fx när resultatet kompilerar; testerna kör
+den omgjorda koden och kräver att den ger samma formel. Provat med det packade paketet i ett eget projekt.
+
+2026-12-03, ännu senare: sparklines (`AddSparklines` i `Worksheet` och `SheetWriter`): linje, stapel och
+vinst/förlust, med markörer, punkterna, axeln, färgerna, linjebredden, tomma celler och axelns skala.
+Cellerna paras med datans rader eller kolumner som i Excel. XML:en är den Excel 365 skrev via COM för samma
+grupper, och Excel läser tillbaka varje inställning (också i en fil Excel själv sparat med egna sparklines).
+
+2026-12-03, ännu senare: motorns luckor. VSTACK och HSTACK tar 3D-referenser (bladens block efter
+varandra, tomt som 0), INDIRECT läser R1C1 (`R2C3`, `R[-1]C`, `C1:C3`, `Jan!R1C1:R2C1`; också svenska Excel tar
+R och C där), och CHOOSE med en matris som index över referenser visade sig redan räknas rätt sedan
+lyftningen. Facit: 40 formler i `StackIndirectChooseTests`, från Excel via COM.
+
+2026-12-03, ännu senare: Excel-tabeller i API:t. `Worksheet.AddTable` med stil, rubrikrad, filterknappar,
+randning och totalrad (SUBTOTAL per kolumn), `Workbook.Tables`, och `Fx.Table`/`Fx.Name` för strukturerade
+referenser och definierade namn. Tabelldelen skrivs som Excel 365 skriver den; Excel öppnar filerna utan
+reparation och räknar fram samma värden (kontrollerat via COM, också en fil Excel själv sparat med en
+tabell till på samma blad). Kolumnnamn skrivs med enkla hakparenteser och bara ' [ ] # skyddade, som
+Excel gör i filen (`Sales[Unit Price]`, `Sales['#Items]`).
 
 2026-12-03, senare: formler byggda i C# (`Fx`), som alternativ till text. En metod per funktion
 (409), genererad från `Fx/functions.txt`, med fyra värdetyper så att fel sorts argument, fel antal
@@ -83,15 +126,22 @@ utan reparation).
   spiller bara när filen markerar den så (`cm` i metadata.xml), och bara då lyfts funktionerna
   över matriser (en äldre formel skär av området med sin rad, som i Excel).
 - 3D-referenser räknas ut i de funktioner Excel tar dem i (SUM, AVERAGE, COUNT, MAX, MIN,
-  STDEV …, CONCAT, TEXTJOIN, AND, OR), men inte i VSTACK och HSTACK. R1C1 i INDIRECT stöds inte;
+  STDEV …, CONCAT, TEXTJOIN, AND, OR, och VSTACK och HSTACK, som staplar bladen). R1C1 i INDIRECT
+  stöds (en relativ del som går utanför bladet kommer in från andra sidan, som i Excel);
   externa arbetsböcker stöds inte. Strukturerade referenser fungerar mot tabellerna i en öppnad
-  fil; en tabell kan inte läggas till via API:et.
+  fil och mot dem som lagts till med `AddTable`; en tabell växer inte med nya rader och kan inte
+  ändras i storlek eller tas bort via API:et.
 - Ett blad som döps om eller tas bort följs av formler, definierade namn, diagramserier,
   pivotcacher och formlerna i villkorsstyrd formatering och dataverifiering (också x14), men
   inte av länkar till celler (`location`): Excel ändrar dem inte heller (kontrollerat via COM
   2026-12-03). Ett borttaget blad blir `#REF!` i stället för Excels `#REF!$A$1`.
 - Ändrar man rubrikcellerna i en Excel-tabell blir tabelldefinitionen inaktuell.
 - Skrivaren använder inline-strängar; Excel gör om dem till delade strängar när filen sparas.
+- Kryptering finns bara i dokumentmodellen (paketet måste finnas helt i minnet), och bara Agile Encryption med
+  lösenord: Standard-krypteringen från Excel 2007 och certifikat vägras. Den ligger i Kalkyl (`CompoundFile`,
+  `AgileEncryption`) men hör hemma i Avig.OpenXml, där Avig.Ord kan använda den; flyttas när Avig.OpenXml släpps nästa gång.
+- `AutoFitColumns` mäter med typsnittens linjära bredder, inte med Excels hintade GDI-bredder, och kan bli några
+  pixlar bredare än Excels egen; andra typsnitt än Calibri, Arial, Times New Roman och Verdana mäts som Calibri.
 
 ## Fuzzning
 

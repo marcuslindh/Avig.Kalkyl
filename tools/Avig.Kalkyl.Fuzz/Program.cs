@@ -17,6 +17,7 @@ internal static class Program
     [
         PackageTarget.Create(),
         ZipTarget.Create(),
+        EncryptedTarget.Create(),
         AttributeSweepTarget.Create(),
         FormulaTargets.Evaluate(),
         FormulaTargets.Sweep(),

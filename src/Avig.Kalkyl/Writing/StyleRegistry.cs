@@ -51,7 +51,7 @@ internal sealed class StyleRegistry
         FontKey defaultFont = new(false, false, false, null, baseFontSize, baseFontName);
         fonts.Add(defaultFont);
         fontIds[defaultFont] = 0;
-        CellFormat defaultFormat = new(0, 0, 0, HorizontalAlignment.General, VerticalAlignment.Bottom, false);
+        CellFormat defaultFormat = new(0, 0, 0, HorizontalAlignment.General, VerticalAlignment.Bottom, false, false, false);
         formats.Add(defaultFormat);
         formatIndexes[defaultFormat] = 0;
         styleIndexes[(Style.Default, null)] = 0;
@@ -110,7 +110,7 @@ internal sealed class StyleRegistry
             fillIds[style.Background] = fillId;
         }
 
-        CellFormat cellFormat = new(fontId, fillId, GetFormatId(format), style.Horizontal, style.Vertical, style.WrapText);
+        CellFormat cellFormat = new(fontId, fillId, GetFormatId(format), style.Horizontal, style.Vertical, style.WrapText, style.Unlocked, style.HideFormula);
 
         if (formatIndexes.TryGetValue(cellFormat, out int index) == false)
         {
@@ -480,6 +480,12 @@ internal sealed class StyleRegistry
             }
 
             bool hasAlignment = format.Horizontal != HorizontalAlignment.General || format.Vertical != VerticalAlignment.Bottom || format.Wrap == true;
+            bool hasProtection = format.Unlocked == true || format.HideFormula == true;
+
+            if (hasProtection == true)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyProtection", null, "1");
+            }
 
             if (hasAlignment == true)
             {
@@ -499,6 +505,24 @@ internal sealed class StyleRegistry
                 if (format.Wrap == true)
                 {
                     await xml.WriteAttributeStringAsync(null, "wrapText", null, "1");
+                }
+
+                await xml.WriteEndElementAsync();
+            }
+
+            // protection follows alignment in xf.
+            if (hasProtection == true)
+            {
+                await xml.WriteStartElementAsync(null, "protection", null);
+
+                if (format.Unlocked == true)
+                {
+                    await xml.WriteAttributeStringAsync(null, "locked", null, "0");
+                }
+
+                if (format.HideFormula == true)
+                {
+                    await xml.WriteAttributeStringAsync(null, "hidden", null, "1");
                 }
 
                 await xml.WriteEndElementAsync();
@@ -617,5 +641,5 @@ internal sealed class StyleRegistry
 
     private readonly record struct FontKey(bool Bold, bool Italic, bool Underline, string? Color, double Size, string Name);
 
-    private readonly record struct CellFormat(int FontId, int FillId, int FormatId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap);
+    private readonly record struct CellFormat(int FontId, int FillId, int FormatId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap, bool Unlocked, bool HideFormula);
 }

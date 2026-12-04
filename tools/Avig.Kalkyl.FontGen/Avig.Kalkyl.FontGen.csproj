@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Reads the advance widths of the fonts AutoFitColumns knows from C:\Windows\Fonts and writes
+       src/Avig.Kalkyl/Internal/FontMetrics.g.cs, which is checked in. Run it on Windows with
+       dotnet run with this project. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

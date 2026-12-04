@@ -50,6 +50,7 @@ public sealed class XlsxWriter : IAsyncDisposable
     private readonly List<SheetWriter> sheets = [];
     private readonly DrawingPackage drawings;
     private bool completed;
+    private readonly SortedSet<string> authors = new(StringComparer.Ordinal);
 
     private XlsxWriter(Stream stream, bool leaveOpen, ZipArchive archive)
     {
@@ -61,6 +62,9 @@ public sealed class XlsxWriter : IAsyncDisposable
 
     /// <summary>The sheets added so far, in order.</summary>
     public IReadOnlyList<SheetWriter> Sheets => sheets;
+
+    /// <summary>Protects the workbook's structure, as Review, Protect Workbook does; null for none. Can be set until <see cref="CompleteAsync"/>.</summary>
+    public WorkbookProtection? Protection { get; set; }
 
     /// <summary>Creates a file, replacing one that already exists.</summary>
     /// <param name="path">Where to write the file.</param>
@@ -160,6 +164,12 @@ public sealed class XlsxWriter : IAsyncDisposable
             await empty.FinishAsync(cancellationToken);
         }
 
+        if (authors.Count > 0)
+        {
+            await WritePartAsync("xl/persons/person.xml", xml => ThreadedCommentsXml.Persons(null, authors).WriteToAsync(xml, cancellationToken), cancellationToken);
+            drawings.Overrides.Add(("/xl/persons/person.xml", ThreadedCommentsXml.PersonContentType));
+        }
+
         await WritePartAsync("xl/workbook.xml", WriteWorkbookAsync, cancellationToken);
         await WritePartAsync("xl/_rels/workbook.xml.rels", WriteWorkbookRelationshipsAsync, cancellationToken);
         await WritePartAsync("xl/styles.xml", styles.WriteAsync, cancellationToken);
@@ -229,7 +239,7 @@ public sealed class XlsxWriter : IAsyncDisposable
         await sheet.FinishAsync(cancellationToken);
 
         // The sheet's entry is closed now, so the parts its drawing points to can follow it in the zip.
-        if (sheet.Extras.Drawings.Count > 0 || sheet.Extras.ExternalHyperlinks.Any() == true)
+        if (sheet.Extras.Drawings.Count > 0 || sheet.Extras.ExternalHyperlinks.Any() == true || sheet.Extras.LegacyNotes.Count > 0)
         {
             await WriteSheetPartsAsync(sheet, cancellationToken);
         }
@@ -245,7 +255,23 @@ public sealed class XlsxWriter : IAsyncDisposable
             drawingPath = await drawings.WriteDrawingAsync(sheet.Extras.Drawings, cancellationToken);
         }
 
-        List<PartRelationship> relationships = sheet.Relationships("/" + drawingPath);
+        string vmlPath = string.Empty;
+        string commentsPath = string.Empty;
+
+        if (sheet.Extras.LegacyNotes.Count > 0)
+        {
+            (commentsPath, vmlPath) = await drawings.WriteNotesAsync(sheet.Extras.LegacyNotes, cancellationToken);
+        }
+
+        string threadedPath = string.Empty;
+
+        if (sheet.Extras.Comments.Count > 0)
+        {
+            threadedPath = await drawings.WriteThreadedCommentsAsync(sheet.Extras.Comments, TimeProvider.System.GetLocalNow().DateTime, cancellationToken);
+            authors.UnionWith(sheet.Extras.Comments.SelectMany(item => item.Comment.Replies.Select(reply => reply.Author).Prepend(item.Comment.Author)));
+        }
+
+        List<PartRelationship> relationships = sheet.Relationships("/" + drawingPath, "/" + vmlPath, "/" + commentsPath, "/" + threadedPath);
         await WritePartAsync("xl/worksheets/_rels/sheet" + Text(sheet.Index + 1) + ".xml.rels", xml => DrawingXml.WriteRelationshipsAsync(xml, relationships), cancellationToken);
     }
 
@@ -268,6 +294,12 @@ public sealed class XlsxWriter : IAsyncDisposable
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "workbook", Ooxml.SpreadsheetNamespace);
         await xml.WriteAttributeStringAsync("xmlns", "r", null, Ooxml.RelationshipsNamespace);
+
+        if (Protection is not null)
+        {
+            await ProtectionXml.WriteWorkbookAsync(xml, Protection);
+        }
+
         await xml.WriteStartElementAsync(null, "bookViews", null);
         await xml.WriteElementStringAsync(null, "workbookView", null, string.Empty);
         await xml.WriteEndElementAsync();
@@ -285,10 +317,25 @@ public sealed class XlsxWriter : IAsyncDisposable
         await xml.WriteEndElementAsync();
 
         List<SheetWriter> filtered = sheets.FindAll(sheet => sheet.AutoFilterEnd is not null);
+        List<(SheetWriter Sheet, string Name, string Formula)> printNames = [];
 
-        if (filtered.Count > 0)
+        foreach (SheetWriter sheet in sheets.Where(sheet => sheet.PageSetup is not null))
+        {
+            printNames.AddRange(PageSetupXml.Names(sheet.PageSetup!, sheet.Name).Select(name => (sheet, name.Name, name.Formula)));
+        }
+
+        if (filtered.Count > 0 || printNames.Count > 0)
         {
             await xml.WriteStartElementAsync(null, "definedNames", null);
+
+            foreach ((SheetWriter sheet, string name, string formula) in printNames)
+            {
+                await xml.WriteStartElementAsync(null, "definedName", null);
+                await xml.WriteAttributeStringAsync(null, "name", null, name);
+                await xml.WriteAttributeStringAsync(null, "localSheetId", null, Text(sheet.Index));
+                await xml.WriteStringAsync(formula);
+                await xml.WriteEndElementAsync();
+            }
 
             foreach (SheetWriter sheet in filtered)
             {
@@ -327,6 +374,12 @@ public sealed class XlsxWriter : IAsyncDisposable
         }
 
         await WriteRelationshipAsync(xml, "rId" + Text(sheets.Count + 1), Ooxml.StylesRelationship, "styles.xml");
+
+        if (authors.Count > 0)
+        {
+            await WriteRelationshipAsync(xml, "rId" + Text(sheets.Count + 2), ThreadedCommentsXml.PersonRelationship, "persons/person.xml");
+        }
+
         await xml.WriteEndElementAsync();
         await xml.WriteEndDocumentAsync();
     }

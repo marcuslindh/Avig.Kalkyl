@@ -3,7 +3,8 @@
 # formula engine has is here, with the engine's number of arguments.
 #
 # NAME CsName Returns argument...
-#   Returns: N number, T text, L logical, R reference, A any (or an array); ! = written by hand in Fx.cs
+#   Returns: N number, T text, L logical, R reference, A any (or an array); ! = written by hand in Fx.cs,
+#   its arguments there only for the number of them (the analyzer's table and FxTests)
 #   Argument: name:Kind, Kind N T L R as above, V any value, F a function (FxLambda)
 #     name:K?  optional     name:K+  one or more     name:K*  any number
 #     [a:K,b:K]+ / [a:K,b:K]*  pairs that repeat
@@ -207,12 +208,12 @@ ISPMT IsPmt N rate:N period:N periods:N presentValue:N
 ISREF IsRef L value:V
 ISTEXT IsText L value:V
 KURT Kurt N number:N+
-LAMBDA Lambda !
+LAMBDA Lambda ! parameter:V* calculation:V
 LARGE Large N array:N k:N
 LCM Lcm N number:N+
 LEFT Left T text:T count:N?
 LEN Len N text:T
-LET Let !
+LET Let ! name:V value:V calculation:V+
 LN Ln N number:N
 LOG Log N number:N numberBase:N?
 LOG10 Log10 N number:N
@@ -223,7 +224,7 @@ LOGNORMDIST LogNormDistLegacy N x:N mean:N standardDeviation:N
 LOOKUP Lookup A lookupValue:V lookupVector:V resultVector:V?
 LOWER Lower T text:T
 MAKEARRAY MakeArray A rows:N columns:N function:F
-MAP Map !
+MAP Map ! array:V+ function:F
 MATCH Match N lookupValue:V lookupArray:V matchType:N?
 MAX Max N number:N+
 MAXA MaxA N value:V+
@@ -301,7 +302,7 @@ RANK RankLegacy N number:N reference:R order:N?
 RANK.AVG RankAvg N number:N reference:R order:N?
 RANK.EQ RankEq N number:N reference:R order:N?
 RATE Rate N periods:N payment:N presentValue:N futureValue:N? type:N? guess:N?
-REDUCE Reduce !
+REDUCE Reduce ! initial:V? array:V function:F
 REGEXEXTRACT RegexExtract A text:T pattern:T returnMode:N? caseSensitivity:N?
 REGEXREPLACE RegexReplace T text:T pattern:T replacement:T occurrence:N? caseSensitivity:N?
 REGEXTEST RegexTest L text:T pattern:T caseSensitivity:N?
@@ -316,7 +317,7 @@ ROW Row N reference:R?
 ROWS Rows N array:V
 RRI Rri N periods:N presentValue:N futureValue:N
 RSQ Rsq N knownYs:N knownXs:N
-SCAN Scan !
+SCAN Scan ! initial:V? array:V function:F
 SEARCH Search N findText:T withinText:T startNumber:N?
 SEC Sec N number:N
 SECH Sech N number:N
@@ -332,7 +333,7 @@ SLN Sln N cost:N salvage:N life:N
 SLOPE Slope N knownYs:N knownXs:N
 SMALL Small N array:N k:N
 SORT Sort A array:V sortIndex:N? sortOrder:N? byColumn:L?
-SORTBY SortBy !
+SORTBY SortBy ! array:V byArray:V+
 SQRT Sqrt N number:N
 SQRTPI SqrtPi N number:N
 STANDARDIZE Standardize N x:N mean:N standardDeviation:N
@@ -353,7 +354,7 @@ SUMSQ SumSq N number:N+
 SUMX2MY2 SumX2MY2 N arrayX:N arrayY:N
 SUMX2PY2 SumX2PY2 N arrayX:N arrayY:N
 SUMXMY2 SumXMY2 N arrayX:N arrayY:N
-SWITCH Switch !
+SWITCH Switch ! expression:V [value:V,result:V]+ default:V?
 SYD Syd N cost:N salvage:N life:N period:N
 T T T value:V
 T.DIST TDist N x:N degreesFreedom:N cumulative:L

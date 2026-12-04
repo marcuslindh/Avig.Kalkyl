@@ -16,11 +16,15 @@ public sealed class SheetWriter
     private readonly Writing.StyleRegistry styles;
     private readonly Func<string, bool> sheetExists;
     private readonly SheetExtras extras = new();
-    private readonly SortedDictionary<int, double> columnWidths = [];
+    private static readonly RowOptions DefaultRow = new();
+    private readonly ColumnSet columns = new([]);
+    private PageSetup? pageSetup;
+    private SheetProtection? protection;
     private int frozenRows;
     private int frozenColumns;
     private SheetView view = SheetView.Default;
     private bool autoFilter;
+    private readonly Internal.MergeSet merges = new();
     private bool started;
     private int lastColumn = -1;
 
@@ -66,11 +70,176 @@ public sealed class SheetWriter
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(column, CellAddress.MaxColumns);
         ArgumentOutOfRangeException.ThrowIfNegative(width);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(width, 255);
-        columnWidths[column] = width;
+        columns.SetWidth(column, column, width);
     }
 
-    /// <summary>Keeps the top rows and left columns in view while scrolling. Must come before the first row.</summary>
-    /// <param name="rows">The number of rows to freeze, for example 1 for a header row.</param>
+    /// <summary>
+    /// The column width that fits a text, measured as <see cref="Worksheet.AutoFitColumns()"/>
+    /// measures it, for <see cref="SetColumnWidth"/>: the widths must be set before the first row,
+    /// so measure the texts first. The default font of a new file is Calibri 11.
+    /// </summary>
+    /// <param name="text">The text as the cell will show it.</param>
+    /// <param name="style">The cell's style, for its font, size and boldness; null for the default.</param>
+    /// <returns>The width, at most 255.</returns>
+    public static double FitWidth(string text, Style? style = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        Style used = style ?? Style.Default;
+
+        return Internal.FontMetrics.ColumnWidth(text, used.FontName, used.FontSize ?? 11, used.Bold, "Calibri", 11);
+    }
+
+    /// <summary>Adds a note to a cell (Review, New Note). Can be called at any time before the sheet is finished.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="note">The note.</param>
+    /// <returns>Success, or Conflict when the cell has a note.</returns>
+    public Result AddNote(CellAddress cell, Note note)
+    {
+        ThrowIfFinished();
+
+        return extras.AddNote(cell, note, []);
+    }
+
+    /// <summary>Adds a note to a cell given in A1 notation, such as <c>B2</c>.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="note">The note.</param>
+    /// <returns>As <see cref="AddNote(CellAddress, Note)"/>.</returns>
+    public Result AddNote(string cell, Note note)
+    {
+        if (CellAddress.TryParse(cell, out CellAddress address) == false)
+        {
+            throw new ArgumentException($"'{cell}' is not a cell address such as B2.", nameof(cell));
+        }
+
+        return AddNote(address, note);
+    }
+
+    /// <summary>Merges a block of cells into one, as Merge &amp; Center does (without the centring). Excel shows the value of the top-left cell. Can be called at any time before the sheet is finished.</summary>
+    /// <param name="range">The block, at least two cells.</param>
+    /// <returns>Success, or Invalid when the block is one cell or overlaps cells already merged.</returns>
+    public Result MergeCells(CellRange range)
+    {
+        ThrowIfFinished();
+
+        return merges.Add(range);
+    }
+
+    /// <summary>As <see cref="MergeCells(CellRange)"/>, for a block in A1 notation such as <c>A1:C1</c>.</summary>
+    /// <param name="range">The block.</param>
+    /// <returns>As <see cref="MergeCells(CellRange)"/>.</returns>
+    public Result MergeCells(string range)
+    {
+        if (CellRange.TryParse(range, out CellRange parsed) == false)
+        {
+            throw new ArgumentException($"'{range}' is not a range such as A1:C1.", nameof(range));
+        }
+
+        return MergeCells(parsed);
+    }
+
+    /// <summary>Adds a comment thread to a cell (Review, New Comment). Can be called at any time before the sheet is finished.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="comment">The thread.</param>
+    /// <returns>Success, or Conflict when the cell has a note or a comment.</returns>
+    public Result AddComment(CellAddress cell, Comment comment)
+    {
+        ThrowIfFinished();
+
+        return extras.AddComment(cell, comment, []);
+    }
+
+    /// <summary>As <see cref="AddComment(CellAddress, Comment)"/>, for a cell in A1 notation such as <c>B2</c>.</summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="comment">The thread.</param>
+    /// <returns>As <see cref="AddComment(CellAddress, Comment)"/>.</returns>
+    public Result AddComment(string cell, Comment comment)
+    {
+        if (CellAddress.TryParse(cell, out CellAddress address) == false)
+        {
+            throw new ArgumentException($"'{cell}' is not a cell address such as B2.", nameof(cell));
+        }
+
+        return AddComment(address, comment);
+    }
+
+    /// <summary>Protects the sheet, as Review, Protect Sheet does. Can be called at any time before the sheet is finished.</summary>
+    /// <param name="sheetProtection">What is protected, and the password.</param>
+    public void Protect(SheetProtection sheetProtection)
+    {
+        ArgumentNullException.ThrowIfNull(sheetProtection);
+        ThrowIfFinished();
+        protection = sheetProtection;
+    }
+
+    /// <summary>How the sheet prints. Must come before the first row: fitting to pages is set at the top of the sheet.</summary>
+    /// <param name="setup">The print settings.</param>
+    public void SetPageSetup(PageSetup setup)
+    {
+        ArgumentNullException.ThrowIfNull(setup);
+        ThrowIfStarted(nameof(SetPageSetup));
+        pageSetup = setup;
+    }
+
+    /// <summary>The print settings, for the print area and titles in workbook.xml.</summary>
+    internal PageSetup? PageSetup => pageSetup;
+
+    /// <summary>Hides a column, or shows it again. Must come before the first row.</summary>
+    /// <param name="column">The column, 0-based.</param>
+    /// <param name="hidden">True to hide it.</param>
+    public void SetColumnHidden(int column, bool hidden = true)
+    {
+        ThrowIfStarted(nameof(SetColumnHidden));
+        ArgumentOutOfRangeException.ThrowIfNegative(column);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(column, CellAddress.MaxColumns);
+        string? value = null;
+
+        if (hidden == true)
+        {
+            value = "1";
+        }
+
+        columns.SetAttribute(column, column, "hidden", value);
+    }
+
+    /// <summary>
+    /// Groups columns, as Data, Group does: their outline level goes up by one, at most 7. Collapsed
+    /// hides them and puts the + button on the column to their right. Must come before the first row.
+    /// Rows are grouped with <see cref="RowOptions.OutlineLevel"/>.
+    /// </summary>
+    /// <param name="first">The first column, 0-based.</param>
+    /// <param name="last">The last column.</param>
+    /// <param name="collapsed">True to hide the columns behind the + button.</param>
+    public void GroupColumns(int first, int last, bool collapsed = false)
+    {
+        ThrowIfStarted(nameof(GroupColumns));
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfLessThan(last, first);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(last, CellAddress.MaxColumns);
+
+        for (int column = first; column <= last; column++)
+        {
+            int level = columns.GetOutlineLevel(column);
+
+            if (level >= 7)
+            {
+                throw new InvalidOperationException($"Column {CellAddress.ColumnName(column)} (column {column}) is in 7 groups already, the most Excel has.");
+            }
+
+            columns.SetAttribute(column, column, "outlineLevel", SheetXml.Text(level + 1));
+        }
+
+        if (collapsed == true)
+        {
+            columns.SetAttribute(first, last, "hidden", "1");
+
+            if (last + 1 < CellAddress.MaxColumns)
+            {
+                columns.SetAttribute(last + 1, last + 1, "collapsed", "1");
+            }
+        }
+    }
+
+    /// <summary>Keeps the top rows and left columns in view while scrolling. Must come before the first row.</summary>    /// <param name="rows">The number of rows to freeze, for example 1 for a header row.</param>
     /// <param name="columns">The number of columns to freeze.</param>
     public void FreezePanes(int rows, int columns = 0)
     {
@@ -111,6 +280,35 @@ public sealed class SheetWriter
     public void AddConditionalFormat(string range, ConditionalFormat format)
     {
         AddConditionalFormat(ParseRange(range), format);
+    }
+
+    /// <summary>
+    /// Adds a group of sparklines, small charts in cells: one in each cell of <paramref name="location"/>,
+    /// over a row of the data, or a column, as Insert, Sparklines pairs them. A column of cells takes
+    /// the data's rows (B2:M5 into N2:N5), a row of cells its columns; a single cell takes data of
+    /// one row or one column.
+    /// </summary>
+    /// <param name="sparklines">The group: its type, data and look.</param>
+    /// <param name="location">The cells, one row or one column, for example <c>N2:N5</c>.</param>
+    /// <returns>
+    /// Success; NotFound when the data is on a sheet the workbook does not have yet; Invalid when the
+    /// location is not one row or column, or the data does not pair with it; Conflict when a cell
+    /// already has a sparkline added here.
+    /// </returns>
+    public Result AddSparklines(Sparklines sparklines, CellRange location)
+    {
+        ThrowIfFinished();
+
+        return extras.AddSparklines(sparklines, location, Name, sheetExists);
+    }
+
+    /// <summary>Adds a group of sparklines in cells given in A1 notation, such as <c>N2:N5</c>.</summary>
+    /// <param name="sparklines">The group.</param>
+    /// <param name="location">The cells.</param>
+    /// <returns>As <see cref="AddSparklines(Sparklines, CellRange)"/>.</returns>
+    public Result AddSparklines(Sparklines sparklines, string location)
+    {
+        return AddSparklines(sparklines, ParseRange(location));
     }
 
     /// <summary>
@@ -287,7 +485,7 @@ public sealed class SheetWriter
     /// The relationships from the sheet: the drawing (rId1) when there is one, and a link per
     /// hyperlink to a web address (rId2 on).
     /// </summary>
-    internal List<PartRelationship> Relationships(string drawingTarget)
+    internal List<PartRelationship> Relationships(string drawingTarget, string vmlTarget = "", string commentsTarget = "", string threadedTarget = "")
     {
         List<PartRelationship> relationships = [];
 
@@ -304,8 +502,22 @@ public sealed class SheetWriter
             number++;
         }
 
+        if (extras.LegacyNotes.Count > 0)
+        {
+            relationships.Add(new PartRelationship(VmlRelationshipId, NotesXml.VmlRelationship, vmlTarget));
+            relationships.Add(new PartRelationship("rId" + SheetXml.Text(number + 1), NotesXml.CommentsRelationship, commentsTarget));
+        }
+
+        if (extras.Comments.Count > 0)
+        {
+            relationships.Add(new PartRelationship("rId" + SheetXml.Text(number + 2), ThreadedCommentsXml.ThreadedRelationship, threadedTarget));
+        }
+
         return relationships;
     }
+
+    /// <summary>The relationship to the VML drawing of the notes, after the drawing and the web links.</summary>
+    private string VmlRelationshipId => "rId" + SheetXml.Text(2 + extras.ExternalHyperlinks.Count());
 
     private List<string> ExternalLinkIds()
     {
@@ -328,9 +540,24 @@ public sealed class SheetWriter
     /// <param name="cells">The cells, for example <c>["Name", 42.5, Cell.Of("Total").Bold()]</c>.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     /// <returns>A task that completes when the row is written.</returns>
-    public async Task WriteRowAsync(IReadOnlyList<Cell> cells, CancellationToken cancellationToken = default)
+    public Task WriteRowAsync(IReadOnlyList<Cell> cells, CancellationToken cancellationToken = default)
+    {
+        return WriteRowAsync(cells, DefaultRow, cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes the next row with a height, hidden, or in groups. Rows of a group get the same
+    /// <see cref="RowOptions.OutlineLevel"/>; the row under a collapsed group gets
+    /// <see cref="RowOptions.Collapsed"/>, and the group's rows <see cref="RowOptions.Hidden"/>.
+    /// </summary>
+    /// <param name="cells">The cells.</param>
+    /// <param name="options">The row's height, hidden and outline level.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>A task that completes when the row is written.</returns>
+    public async Task WriteRowAsync(IReadOnlyList<Cell> cells, RowOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(cells);
+        ArgumentNullException.ThrowIfNull(options);
         ThrowIfFinished();
 
         if (RowCount >= CellAddress.MaxRows)
@@ -348,6 +575,27 @@ public sealed class SheetWriter
         string rowNumber = (RowCount + 1).ToString(CultureInfo.InvariantCulture);
         await xml.WriteStartElementAsync(null, "row", null);
         await xml.WriteAttributeStringAsync(null, "r", null, rowNumber);
+
+        if (options.Height is double height)
+        {
+            await xml.WriteAttributeStringAsync(null, "ht", null, height.ToString("R", CultureInfo.InvariantCulture));
+            await xml.WriteAttributeStringAsync(null, "customHeight", null, "1");
+        }
+
+        if (options.Hidden == true)
+        {
+            await xml.WriteAttributeStringAsync(null, "hidden", null, "1");
+        }
+
+        if (options.OutlineLevel > 0)
+        {
+            await xml.WriteAttributeStringAsync(null, "outlineLevel", null, SheetXml.Text(options.OutlineLevel));
+        }
+
+        if (options.Collapsed == true)
+        {
+            await xml.WriteAttributeStringAsync(null, "collapsed", null, "1");
+        }
 
         for (int column = 0; column < cells.Count; column++)
         {
@@ -387,12 +635,19 @@ public sealed class SheetWriter
         await StartAsync();
         await xml.WriteEndElementAsync();
 
+        if (protection is not null)
+        {
+            await ProtectionXml.WriteAsync(xml, protection);
+        }
+
         if (autoFilter == true && RowCount > 0 && lastColumn >= 0)
         {
             CellAddress end = new(RowCount - 1, lastColumn);
             AutoFilterEnd = end;
             await SheetXml.WriteAutoFilterAsync(xml, end);
         }
+
+        await merges.WriteAsync(xml);
 
         if (extras.ConditionalFormats.Count > 0)
         {
@@ -404,9 +659,26 @@ public sealed class SheetWriter
             await SheetXml.WriteHyperlinksAsync(xml, extras.Hyperlinks, ExternalLinkIds());
         }
 
+        if (pageSetup is not null)
+        {
+            await PageSetupXml.WriteAllAsync(xml, pageSetup);
+        }
+
         if (extras.Drawings.Count > 0)
         {
             await DrawingXml.WriteSheetDrawingAsync(xml, DrawingRelationshipId);
+        }
+
+        if (extras.LegacyNotes.Count > 0)
+        {
+            await NotesXmlWriter.WriteLegacyDrawingAsync(xml, VmlRelationshipId);
+        }
+
+        if (extras.Sparklines.Count > 0)
+        {
+            await xml.WriteStartElementAsync(null, "extLst", null);
+            await SparklineXml.Extension(extras.Sparklines).WriteToAsync(xml, cancellationToken);
+            await xml.WriteEndElementAsync();
         }
 
         await xml.WriteEndElementAsync();
@@ -428,10 +700,9 @@ public sealed class SheetWriter
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "worksheet", Ooxml.SpreadsheetNamespace);
         await xml.WriteAttributeStringAsync("xmlns", "r", null, Ooxml.RelationshipsNamespace);
-        await SheetXml.WriteSheetPropertiesAsync(xml, view.TabColor);
+        await SheetXml.WriteSheetPropertiesAsync(xml, view.TabColor, null, pageSetup?.FitsToPage);
         await SheetXml.WriteSheetViewsAsync(xml, Index == 0, frozenRows, frozenColumns, view);
-        List<ColumnRange> ranges = columnWidths.Select(pair => new ColumnRange(pair.Key, pair.Key, pair.Value, [])).ToList();
-        await SheetXml.WriteColumnsAsync(xml, ranges);
+        await SheetXml.WriteColumnsAsync(xml, columns.Ranges);
         await xml.WriteStartElementAsync(null, "sheetData", null);
     }
 

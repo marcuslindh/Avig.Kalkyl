@@ -203,6 +203,8 @@ internal sealed class StyleTable
                 Horizontal = format.Horizontal,
                 Vertical = format.Vertical,
                 WrapText = format.Wrap,
+                Unlocked = format.Unlocked,
+                HideFormula = format.HideFormula,
             };
 
             styles[index] = Intern(style);
@@ -347,6 +349,8 @@ internal sealed class StyleTable
         HorizontalAlignment horizontal = HorizontalAlignment.General;
         VerticalAlignment vertical = VerticalAlignment.Bottom;
         bool wrap = false;
+        bool unlocked = false;
+        bool hideFormula = false;
 
         if (reader.IsEmptyElement == false)
         {
@@ -354,6 +358,14 @@ internal sealed class StyleTable
 
             while (await reader.ReadAsync() == true && XmlParts.IsEnd(reader, depth) == false)
             {
+                if (XmlParts.IsElement(reader, "protection") == true)
+                {
+                    unlocked = reader.GetAttribute("locked") is "0" or "false";
+                    hideFormula = reader.GetAttribute("hidden") is "1" or "true";
+
+                    continue;
+                }
+
                 if (XmlParts.IsElement(reader, "alignment") == false)
                 {
                     continue;
@@ -379,7 +391,7 @@ internal sealed class StyleTable
             }
         }
 
-        return new FormatInfo(formatId, fontId, fillId, horizontal, vertical, wrap);
+        return new FormatInfo(formatId, fontId, fillId, horizontal, vertical, wrap, unlocked, hideFormula);
     }
 
     private static int ReadInt(XmlReader reader, string name)
@@ -410,5 +422,5 @@ internal sealed class StyleTable
 
     private readonly record struct FontInfo(bool Bold, bool Italic, bool Underline, string? Color, double? Size, string? Name);
 
-    private readonly record struct FormatInfo(int FormatId, int FontId, int FillId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap);
+    private readonly record struct FormatInfo(int FormatId, int FontId, int FillId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap, bool Unlocked, bool HideFormula);
 }

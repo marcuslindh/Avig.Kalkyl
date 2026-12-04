@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The refactoring that turns a formula written as text into Fx. A code refactoring needs the
+    Roslyn workspaces, which an analyzer or a generator must not reference (RS1038), so it is an
+    assembly of its own. netstandard2.0, as everything the compiler and the IDE load. It is not
+    packed on its own; it ships inside Avig.Kalkyl under analyzers/dotnet/cs, next to the
+    generator and the formula analyzer.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.11.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same table and formula reader as the analyzer, compiled in rather than referenced. -->
+    <Compile Include="..\Avig.Kalkyl.Generators\FormulaFunctions.g.cs" Link="FormulaFunctions.g.cs" />
+    <Compile Include="..\Avig.Kalkyl.Generators\FormulaScanner.cs" Link="FormulaScanner.cs" />
+  </ItemGroup>
+
+</Project>

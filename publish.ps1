@@ -151,10 +151,16 @@ if ($SkipVerify) {
         exit 1
     }
 
-    # The source generator for [KalkylRow] must be included, otherwise no typed mapping
-    # compiles for whoever uses the package.
+    # The source generator for [KalkylRow] and the formula analyzer must be included, otherwise no
+    # typed mapping compiles for whoever uses the package.
     if (-not ($entries | Where-Object { $_ -eq "analyzers/dotnet/cs/Avig.Kalkyl.Generators.dll" })) {
         Write-Host "      FEL: analyzers/dotnet/cs/Avig.Kalkyl.Generators.dll saknas i paketet" -ForegroundColor Red
+        exit 1
+    }
+
+    # The refactoring that turns a formula written as text into Fx ships next to it.
+    if (-not ($entries | Where-Object { $_ -eq "analyzers/dotnet/cs/Avig.Kalkyl.CodeFixes.dll" })) {
+        Write-Host "      FEL: analyzers/dotnet/cs/Avig.Kalkyl.CodeFixes.dll saknas i paketet" -ForegroundColor Red
         exit 1
     }
 

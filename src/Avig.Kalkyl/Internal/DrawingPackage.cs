@@ -60,6 +60,40 @@ internal sealed class DrawingPackage
         return drawingPath;
     }
 
+    /// <summary>Writes the comments part and the VML drawing of a sheet's notes, and returns their paths.</summary>
+    public async Task<(string Comments, string Vml)> WriteNotesAsync(IReadOnlyList<(CellAddress Cell, Note Note)> notes, CancellationToken cancellationToken)
+    {
+        string commentsPath = Unused("xl/comments", ".xml");
+        string vmlPath = Unused("xl/drawings/vmlDrawing", ".vml");
+        int number = int.Parse(vmlPath["xl/drawings/vmlDrawing".Length..^4], System.Globalization.CultureInfo.InvariantCulture);
+        await WritePartAsync(commentsPath, xml => NotesXml.WriteCommentsAsync(xml, notes), cancellationToken);
+        await WriteTextAsync(vmlPath, NotesXml.Vml(notes, number * 1024 + 1, number), cancellationToken);
+        Overrides.Add(("/" + commentsPath, NotesXml.CommentsContentType));
+        Overrides.Add(("/" + vmlPath, NotesXml.VmlContentType));
+
+        return (commentsPath, vmlPath);
+    }
+
+    /// <summary>Writes the threadedComments part of a sheet's comment threads, and returns its path.</summary>
+    public async Task<string> WriteThreadedCommentsAsync(IReadOnlyList<(CellAddress Cell, Comment Comment, Guid Id)> comments, DateTime now, CancellationToken cancellationToken)
+    {
+        string path = Unused("xl/threadedComments/threadedComment", ".xml");
+        XElement part = ThreadedCommentsXml.Part(comments, now);
+        await WritePartAsync(path, xml => part.WriteToAsync(xml, cancellationToken), cancellationToken);
+        Overrides.Add(("/" + path, ThreadedCommentsXml.ThreadedContentType));
+
+        return path;
+    }
+
+    /// <summary>Writes a part as text, for VML, which is not written with an XmlWriter.</summary>
+    public async Task WriteTextAsync(string path, string text, CancellationToken cancellationToken)
+    {
+        ZipArchiveEntry entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+        await using Stream stream = await entry.OpenAsync(cancellationToken);
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        await stream.WriteAsync(bytes, cancellationToken);
+    }
+
     /// <summary>
     /// Writes an opened file's drawing part with new anchors after its own, and its .rels with
     /// the new relationships after its own. Returns the two paths, which the caller must not copy.

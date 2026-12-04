@@ -105,6 +105,12 @@ public sealed record Style
     /// <summary>Wrap long text onto several lines.</summary>
     public bool WrapText { get; init; }
 
+    /// <summary>The cell can be changed when the sheet is protected (Excel's Locked unticked). Cells are locked unless set.</summary>
+    public bool Unlocked { get; init; }
+
+    /// <summary>The cell's formula is not shown in the formula bar when the sheet is protected (Excel's Hidden).</summary>
+    public bool HideFormula { get; init; }
+
     /// <summary>True when the style is the same as <see cref="Default"/>.</summary>
     public bool IsDefault => Equals(Default);
 

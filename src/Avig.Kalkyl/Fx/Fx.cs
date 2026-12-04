@@ -47,6 +47,34 @@ public static partial class Fx
         return FxReference.Parse(reference).On(sheet);
     }
 
+    /// <summary>An Excel table, for structured references: <c>Fx.Table("Sales")["Amount"]</c> is <c>Sales[Amount]</c>.</summary>
+    /// <param name="name">The table's name.</param>
+    /// <returns>The table.</returns>
+    /// <exception cref="ArgumentException">The text cannot be a table name.</exception>
+    public static FxTable Table(string name)
+    {
+        if (Avig.Kalkyl.Table.TryValidateName(name, out string? error) == false)
+        {
+            throw new ArgumentException(error, nameof(name));
+        }
+
+        return new FxTable(name);
+    }
+
+    /// <summary>A defined name, such as <c>Rate</c> or <c>SalesData</c>, made in Excel with Formulas, Define Name.</summary>
+    /// <param name="name">The name.</param>
+    /// <returns>The name, as a reference; it gives what the name refers to.</returns>
+    /// <exception cref="ArgumentException">The text cannot be a name.</exception>
+    public static FxReference Name(string name)
+    {
+        if (Avig.Kalkyl.Table.TryValidateName(name, out string? error) == false)
+        {
+            throw new ArgumentException(error?.Replace("table name", "name", StringComparison.Ordinal), nameof(name));
+        }
+
+        return new FxReference(name);
+    }
+
     /// <summary>A LAMBDA of one parameter: <c>Fx.Lambda(x => x * 2)</c> is <c>LAMBDA(x_1,x_1*2)</c>.</summary>
     /// <param name="body">Builds the body from the parameter.</param>
     /// <returns>The function.</returns>

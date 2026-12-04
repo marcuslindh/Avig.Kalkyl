@@ -52,6 +52,19 @@ internal static class PivotReader
 
         foreach ((string type, string target) in workbookRelationships.Values)
         {
+            if (type == ThreadedCommentsXml.PersonRelationship && (await ReadRootAsync(archive, Ooxml.ResolveTarget(workbookPath, target), cancellationToken)).IsSuccess(out XElement? persons) == true)
+            {
+                loaded.PersonsPath = Ooxml.ResolveTarget(workbookPath, target);
+
+                foreach ((string id, string name) in ThreadedCommentsXml.ReadPersons(persons))
+                {
+                    loaded.Persons[id] = name;
+                }
+            }
+        }
+
+        foreach ((string type, string target) in workbookRelationships.Values)
+        {
             if (type.EndsWith("/slicerCache", StringComparison.Ordinal) == true && (await ReadRootAsync(archive, Ooxml.ResolveTarget(workbookPath, target), cancellationToken)).IsSuccess(out XElement? slicerCache) == true && (string?)slicerCache.Attribute("name") is string name)
             {
                 loaded.SlicerCacheNames.Add(name);
@@ -78,6 +91,22 @@ internal static class PivotReader
                 else if (Ooxml.IsRelationship(type, "table") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? table) == true)
                 {
                     AddTable(loaded, table, sheet);
+                }
+                else if (Ooxml.IsRelationship(type, "comments") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? comments) == true)
+                {
+                    sheet.CommentsPath = path;
+
+                    // A thread's note for older Excel (author tc={id}) is the thread, which is read from its own part.
+                    sheet.LoadedNotes.AddRange(NotesXml.Read(comments).Where(note => note.Author.StartsWith(ThreadedCommentsXml.PlaceholderPrefix, StringComparison.Ordinal) == false));
+                }
+                else if (type == ThreadedCommentsXml.ThreadedRelationship && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? threads) == true)
+                {
+                    sheet.ThreadedCommentsPath = path;
+                    sheet.LoadedComments.AddRange(ThreadedCommentsXml.Read(threads, loaded.Persons));
+                }
+                else if (Ooxml.IsRelationship(type, "vmlDrawing") == true && XmlParts.TryFindEntry(archive, path, out _) == true)
+                {
+                    sheet.VmlPath = path;
                 }
                 else if (type.EndsWith("/slicer", StringComparison.Ordinal) == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? slicers) == true)
                 {
@@ -286,6 +315,11 @@ internal static class PivotReader
 
     private static void AddTable(LoadedPivots loaded, XElement table, Worksheet sheet)
     {
+        if (int.TryParse((string?)table.Attribute("id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) == true)
+        {
+            loaded.MaxTableId = Math.Max(loaded.MaxTableId, id);
+        }
+
         if (CellRange.TryParse((string?)table.Attribute("ref"), out CellRange range) == false)
         {
             return;

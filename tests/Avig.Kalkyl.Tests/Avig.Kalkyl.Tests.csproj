@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- The tests write wrong formulas on purpose: the formula analyzer (KALK010-KALK012) would stop them. -->
+    <NoWarn>$(NoWarn);KALK010;KALK011;KALK012</NoWarn>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -16,6 +18,7 @@
          valid OOXML. The library itself does not depend on it. -->
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.11.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.11.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -32,6 +35,7 @@
     <!-- Both as a generator (for the [KalkylRow] types in the tests) and as a plain reference
          (for the tests that run the generator on code that should produce diagnostics). -->
     <ProjectReference Include="..\..\src\Avig.Kalkyl.Generators\Avig.Kalkyl.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <ProjectReference Include="..\..\src\Avig.Kalkyl.CodeFixes\Avig.Kalkyl.CodeFixes.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- The generator of the Fx methods: FxTests checks that Fx.Functions.g.cs is what the table gives. -->
