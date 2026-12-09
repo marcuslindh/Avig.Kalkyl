@@ -29,7 +29,7 @@ namespace Avig.Kalkyl;
 /// file from outside, see <see cref="KalkylLimits"/> and <see cref="ActiveContent"/>. Error
 /// messages name paths, sheets and cell contents: log them, but do not show them to whoever sent the file.
 /// </remarks>
-public sealed class Workbook
+public sealed partial class Workbook
 {
     private readonly List<Worksheet> sheets = [];
     private readonly HashSet<(Worksheet Sheet, int Row, int Column)> changedCells = [];
@@ -63,14 +63,84 @@ public sealed class Workbook
     /// </summary>
     public CultureInfo Culture { get; set; } = CultureInfo.CurrentCulture;
 
+    private IterativeCalculation? iteration;
+
+    /// <summary>
+    /// Iterative calculation of circular references, or null (the default) to give their formulas 0 and
+    /// list them in <see cref="RecalculationReport.CircularReferences"/>, as Excel does without it. With it,
+    /// every recalculation also calculates the circles again from their last values, as Excel does.
+    /// Read from and saved in the file.
+    /// </summary>
+    public IterativeCalculation? Iteration
+    {
+        get => iteration;
+
+        set
+        {
+            if (Equals(iteration, value) == false)
+            {
+                iteration = value;
+                IterationChanged = true;
+            }
+        }
+    }
+
+    internal bool IterationChanged { get; private set; }
+
     /// <summary>The bytes of the file that was opened, or null for a new workbook.</summary>
     internal byte[]? Package { get; }
+
+    private Theme? theme;
+
+    /// <summary>
+    /// The theme: the colours <see cref="ThemeColors"/> names and the fonts of headings and body
+    /// text. An opened file's own; null for a new workbook, which Excel then shows in its default
+    /// theme. Setting it writes the theme into the file, and a new workbook's default font becomes
+    /// the theme's body font.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An opened file without a theme part (made by another program) gets no theme here.</exception>
+    public Theme? Theme
+    {
+        get => theme;
+        set
+        {
+            if (Package is not null && ThemePath is null)
+            {
+                throw new InvalidOperationException("The file has no theme part that can be read, so its theme cannot be changed here.");
+            }
+
+            if (Package is not null && value is null)
+            {
+                throw new ArgumentNullException(nameof(value), "An opened file keeps a theme; set another theme instead.");
+            }
+
+            theme = value;
+            ThemeChanged = true;
+            MarkChanged();
+        }
+    }
+
+    /// <summary>The opened file's theme part, or null when it has none that could be read.</summary>
+    internal string? ThemePath { get; private set; }
+
+    /// <summary>Whether <see cref="Theme"/> was set, so that the theme part is written.</summary>
+    internal bool ThemeChanged { get; private set; }
+
+    /// <summary>The theme read from the opened file's theme part.</summary>
+    internal void LoadTheme(Theme loaded, string path)
+    {
+        theme = loaded;
+        ThemePath = path;
+    }
 
     /// <summary>The cm values of the opened file that mark a dynamic array formula (see <see cref="DynamicArrayMetadata"/>).</summary>
     internal IReadOnlySet<int> DynamicArrayIndexes { get; set; } = new HashSet<int>();
 
     /// <summary>Whether the opened file has a metadata part, so that the package cannot write its own.</summary>
     internal bool HasSheetMetadata { get; set; }
+
+    /// <summary>The pictures the opened file placed in cells, and whether its rich data has nothing else.</summary>
+    internal Internal.FileCellPictures.Found? FilePictures { get; set; }
 
     /// <summary>The cm value dynamic array formulas get while the workbook is saved; 0 when they cannot be marked.</summary>
     internal int ArrayMetadataIndex { get; set; }
@@ -358,16 +428,17 @@ public sealed class Workbook
     /// Copies a sheet, as Move or Copy with Create a copy does, and puts the copy last: its cells,
     /// formulas, styles, column widths, row heights, merged cells, view, print settings, protection,
     /// conditional formats, links, notes, sparklines, pictures, charts and shapes, and its tables under
-    /// new names (Table1 becomes Table1_2). Names local to the sheet are copied for the copy. A chart
-    /// keeps pointing where its series point. From an opened file the copy also takes the sheet's own
-    /// conditional formats, data validation, links inside the workbook, protection and print settings.
+    /// new names (Table1 becomes Table1_2, and the copy's formulas with it). Names local to the sheet
+    /// are copied for the copy. From an opened file the copy also takes the sheet's own conditional
+    /// formats, data validation, links, protection and print settings, and its drawing (pictures,
+    /// shapes, and charts whose series that pointed at the sheet point at the copy) and tables.
     /// </summary>
     /// <param name="source">The sheet to copy; one of this workbook's.</param>
     /// <param name="name">The copy's name; the same rules as <see cref="AddSheet"/>.</param>
     /// <returns>
     /// The copy; Invalid or Conflict for a name as <see cref="AddSheet"/>, and Invalid when the sheet
-    /// holds what cannot be copied yet: a pivot table or a slicer, or from the file pictures, charts,
-    /// shapes, tables, form controls or links to web pages and files.
+    /// holds what cannot be copied yet: a pivot table, a slicer, form controls or embedded objects,
+    /// pictures both from the file and added since, or a table a query fills.
     /// </returns>
     public Result<Worksheet> CopySheet(Worksheet source, string name)
     {
@@ -462,29 +533,28 @@ public sealed class Workbook
     /// <summary>The package inside a compound file: decrypted with the password, or a result that says why not.</summary>
     private static Result<byte[]> Decrypted(byte[] bytes, KalkylLimits limits, string? password)
     {
+        const string OldWorkbook = "The file is not an .xlsx workbook. It is an old .xls workbook, which cannot be read; save it as .xlsx in Excel.";
+
+        // Without a password the question is only whether the file is encrypted; anything else is not an .xlsx.
         if (password is null)
         {
-            Dictionary<string, byte[]> streams;
-
-            // Without a password the question is only whether the file is encrypted; anything else is not an .xlsx.
-            try
-            {
-                streams = CompoundFile.Read(bytes, limits.MaxUncompressedBytes);
-            }
-            catch (InvalidDataException)
-            {
-                streams = [];
-            }
-
-            if (streams.ContainsKey("EncryptionInfo") == true)
+            if (Avig.OpenXml.Encryption.PackageEncryption.IsEncrypted(bytes, limits.MaxUncompressedBytes) == true)
             {
                 return Result<byte[]>.Invalid($"{KalkylError.PasswordPrefix}. Open it with Workbook.OpenAsync and the password.");
             }
 
-            return Result<byte[]>.Invalid("The file is not an .xlsx workbook. It is an old .xls workbook, which cannot be read; save it as .xlsx in Excel.");
+            return Result<byte[]>.Invalid(OldWorkbook);
         }
 
-        return AgileEncryption.Decrypt(bytes, password, limits.MaxUncompressedBytes);
+        // With one, a damaged compound file throws; one without an encrypted package is an old .xls workbook.
+        Result<byte[]> decrypted = Avig.OpenXml.Encryption.PackageEncryption.Decrypt(bytes, password, limits.MaxUncompressedBytes, "KalkylLimits.MaxUncompressedBytes");
+
+        if (decrypted.IsFailure(out string? error, out ResultStatus status) == true && status == ResultStatus.Invalid && error.StartsWith(KalkylError.PasswordPrefix, StringComparison.Ordinal) == false)
+        {
+            return Result<byte[]>.Invalid(OldWorkbook);
+        }
+
+        return decrypted;
     }
 
     /// <summary>
@@ -523,7 +593,7 @@ public sealed class Workbook
 
         using MemoryStream package = new();
         await DocumentSaver.SaveAsync(this, package, cancellationToken);
-        await output.WriteAsync(AgileEncryption.Encrypt(package.ToArray(), password), cancellationToken);
+        await output.WriteAsync(Avig.OpenXml.Encryption.PackageEncryption.Encrypt(package.ToArray(), password), cancellationToken);
     }
 
     /// <summary>
@@ -840,6 +910,19 @@ public sealed class Workbook
     /// <summary>The workbook relationships of the opened file's sheets that were removed.</summary>
     internal HashSet<string> RemovedSheetRelationships { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The file's tables whose range or columns changed (ResizeTable, AddTableRow): their parts are written with the new ones.</summary>
+    internal HashSet<string> EditedTables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The file's tables taken away (RemoveTable): the part, left out at save, and where the table
+    /// was, kept up to date with rows inserted and deleted since, so that the file's defined names
+    /// that refer to it get its cells.
+    /// </summary>
+    internal List<(Worksheet Sheet, FileTablePart Part, Formulas.TableDefinition Table)> RemovedTables { get; } = [];
+
+    /// <summary>The relationships from the opened file's sheets to the pivot tables replaced (ReplacePivotTable), as (sheet part, id).</summary>
+    internal List<(string Source, string Id)> RemovedPivotRelationships { get; } = [];
+
     /// <summary>A formula from the opened file (a defined name, a chart series) with the sheet renames and removals made since.</summary>
     internal string ApplySheetNameChanges(string formula)
     {
@@ -1032,7 +1115,7 @@ public sealed class Workbook
     private static async Task<Result<Workbook>> OpenBytesAsync(byte[] bytes, KalkylLimits limits, CancellationToken cancellationToken, string? password = null)
     {
         // A password-protected workbook is a compound file around the encrypted package.
-        if (AgileEncryption.IsCompoundFile(bytes) == true)
+        if (Avig.OpenXml.Encryption.PackageEncryption.IsCompoundFile(bytes) == true)
         {
             Result<byte[]> decrypted;
 
@@ -1087,6 +1170,8 @@ public sealed class Workbook
                 Scan = scan,
                 DeclaredSheets = reader.DeclaredSheets,
             };
+
+            book.iteration = reader.Iteration;
 
             Result loaded = await DocumentLoader.LoadAsync(book, reader, cancellationToken);
 

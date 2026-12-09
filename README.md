@@ -59,13 +59,19 @@ slicers.
 | Build a dashboard: cards, buttons that link to sheets, SVG icons, styled charts | `AddShape`, `AddGroup`, `Picture.FromSvg`, `Chart` options, `SheetView` | [20](#20-shapes-groups-and-dashboards)–[22](#22-sheet-view-and-cell-links) |
 | Summarise data in pivot tables with slicers, and read them in formulas | `AddPivotTable`, `AddSlicer`, `GETPIVOTDATA` | [23](#23-pivot-tables-and-slicers) |
 | Make a block of cells an Excel table with a totals row, and refer to it by name | `AddTable`, `Fx.Table`, `Workbook.Tables` | [24](#24-excel-tables) |
-| Show a trend in a cell with sparklines | `AddSparklines` | [25](#25-sparklines) |
+| Show a trend in a cell with sparklines | `AddSparklines`, `SetSparklines`, `RemoveSparklines` | [25](#25-sparklines), [51](#51-changing-sparklines-and-splitting-the-window) |
 | Set row heights, hide and group rows and columns, insert and delete them, add notes | `SetRowHeight`, `GroupRows`, `InsertRows`, `AddNote` | [26](#26-rows-columns-and-notes) |
 | Set up printing and protect a sheet | `PageSetup`, `Protection` | [27](#27-printing-and-protection) |
 | Find macros, links and connections in a file from outside, and take them out | `Workbook.ActiveContent`, `RemoveActiveContent` | [18](#18-macros), [19](#19-active-content) |
+| Set the title, author, company and custom properties of a file | `Workbook.Properties` | [52](#52-document-properties) |
 | Start from a finished workbook | the samples below | [Gallery](#gallery) |
+| See every feature in a small program, with what it gives | one sample per feature | [Samples](samples/Avig.Kalkyl.Features/README.md) |
 
 ## Gallery
+
+Every feature also has a small, runnable program in
+[samples/Avig.Kalkyl.Features](samples/Avig.Kalkyl.Features/README.md) (55 of them), each with a README: what
+it does, the code, what it prints, and Excel's picture of the result. The gallery shows finished workbooks.
 
 Eight workbooks made with this package alone, as Excel 365 shows them. Each is a `Build()`
 method in [samples/Avig.Kalkyl.Samples](samples/Avig.Kalkyl.Samples) that uses only the public
@@ -257,9 +263,12 @@ IReadOnlyList<Cell> cells = map.ToCells(new Customer { Name = "Ada", Balance = 1
 ## 4. Write a large report row by row
 
 `XlsxWriter` writes from the top down: add a sheet, write its rows, add the next sheet. Memory
-use stays flat however many rows are written. Column widths and frozen panes come before the
-first row, since they go at the top of the sheet in the file; the filter, charts, pictures and
-rules can be added at any time before the sheet is finished.
+use stays flat however many rows are written, but for the shared strings: text goes into them as
+Excel writes it, each text once, which makes a column of repeated values small. The table is held
+until the file is finished, up to a million texts or 50 million characters, after which the text
+goes into the cells; `SharedStrings = false` puts all text into the cells. Column widths and frozen
+panes come before the first row, since they go at the top of the sheet in the file; the filter,
+charts, pictures and rules can be added at any time before the sheet is finished.
 
 <!-- example: stream-write -->
 ```csharp
@@ -1604,7 +1613,9 @@ measuring each cell as it shows (in its number format, font and size); the strea
 widths come before the rows, so `SheetWriter.FitWidth(text, style)` measures a text for
 `SetColumnWidth`. `MergeCells` merges a block (both writers), `UnmergeCells` takes merges away and
 `MergedCells` lists them, the file's included. `Sort` sorts the rows of a range by one or more
-columns in Excel's order, and `Filter` hides the rows a filter button would hide, by values
+columns in Excel's order, taking the notes, comments and links of the cells along, the file's too,
+while data validation and conditional formats stay on their cells, as in Excel; `Filter` hides the
+rows a filter button would hide, by values
 (`FilterCriteria.Values`) or one or two comparisons (`FilterCriteria.Where`, with `*` and `?` in
 text); `ClearFilters` shows them again.
 
@@ -1654,10 +1665,12 @@ with merged cells or an array formula, as Excel does.
 `Workbook.CopySheet` copies a sheet as Move or Copy does: cells, formulas, styles, widths, heights,
 merged cells, view, print settings, protection, conditional formats, links, notes, comments,
 sparklines, pictures, charts and shapes, and its tables under new names (`Costs` becomes
-`Costs_2`); names local to the sheet, such as its print area, are copied for the copy. From an
-opened file the copy also takes the sheet's own conditional formats, data validation, links inside
-the workbook and print settings. `CopyRange` copies cells to another place on the same or another
-sheet as Copy and Paste does, with the merged cells and conditional formats inside the range.
+`Costs_2`, and the copy's formulas with it); names local to the sheet, such as its print area, are
+copied for the copy. From an opened file the copy also takes the sheet's own conditional formats,
+data validation, links, print settings, and its drawing and tables: pictures, charts (their series
+pointing at the copy, as Excel copies them), shapes and the file's tables under new names. `CopyRange`
+copies cells to another place on the same or another sheet as Copy and Paste does, with the merged
+cells, conditional formats and data validation inside the range.
 
 <!-- example: copy -->
 ```csharp
@@ -1683,8 +1696,9 @@ await book.RecalculateAsync();
 await book.SaveAsync("budget.xlsx");
 ```
 
-A sheet with a pivot table or a slicer, or from a file pictures, charts, shapes, tables, form
-controls or links to web pages, cannot be copied yet: `CopySheet` says so with `Invalid`.
+A sheet with a pivot table, a slicer, form controls or embedded objects cannot be copied yet, nor
+one with pictures both from the file and added since, or with a table a query fills: `CopySheet`
+says so with `Invalid`.
 
 ## 30. CSV files
 
@@ -1753,10 +1767,12 @@ await book.SaveAsync("report.xlsx");
 
 `Workbook.Protection` locks the structure of the workbook (no sheets added, removed, renamed or
 moved), as Review, Protect Workbook does; `XlsxWriter.Protection` does it for the streaming writer.
-`Workbook.Password` encrypts the saved file as Excel 365 does (Agile Encryption: AES-256, SHA-512,
-100 000 rounds), so that it cannot be opened without the password; `OpenAsync(path, password)`
-opens such a file and keeps the password for the next save. Without a password the file gives
-`KalkylErrorKind.PasswordProtected`, and a wrong one `Forbidden`.
+`Workbook.Password` and `XlsxWriter.Password` encrypt the saved file as Excel 365 does (Agile
+Encryption: AES-256, SHA-512, 100 000 rounds), so that it cannot be opened without the password;
+`OpenAsync(path, password)` opens such a file, and one Excel 2007 or 2010 encrypted (Standard
+Encryption), and keeps the password for the next save. Without a password the file gives
+`KalkylErrorKind.PasswordProtected`, and a wrong one `Forbidden`. The encryption is Avig.OpenXml's
+(`Avig.OpenXml.Encryption`), which Avig.Ord shares.
 
 <!-- example: passwords -->
 ```csharp
@@ -1788,8 +1804,577 @@ if (unlocked.IsFailure(out error, out _, out Workbook? again) == true)
 again.Password = null;                              // saved without a password from now on
 ```
 
-Encryption needs the whole package in memory, so it is in the document model only. Files encrypted
-with the older Standard encryption (Excel 2007) or a certificate are refused with `Invalid`.
+Encryption works on the whole package, so the streaming writer keeps it in memory until
+`CompleteAsync` when it has a password. Files encrypted with RC4 or a certificate are refused with
+`Invalid`.
+
+## 33. Data validation
+
+`AddDataValidation` on both writers sets what may be typed into cells in Excel, as on Data,
+Data Validation: a drop-down list (`List` with the values, `ListFrom` with a range or a name),
+whole numbers, any number, dates, times or text lengths compared with a value or between two
+(`Compare`, `Between`, `NotBetween`), or a formula (`Custom`). The messages, the alert and the
+drop-down arrow are set with `with`. A rule added to an opened file goes after the file's own, and
+both follow rows and columns inserted or deleted, sheets renamed and ranges copied.
+
+<!-- example: data-validation -->
+```csharp
+sheet.AddDataValidation("B2:B100", DataValidation.List("Open", "Done", "Cancelled"));
+sheet.AddDataValidation("C2:C100", DataValidation.ListFrom("Lists!$A$1:$A$20"));     // the values in cells
+
+DataValidation hours = DataValidation.Between(ValidationType.Number, 0, 24) with
+{
+    InputTitle = "Hours",
+    InputMessage = "Hours worked that day, 0–24.",
+    ErrorMessage = "A day has 24 hours.",
+};
+
+sheet.AddDataValidation("D2:D100", hours);
+sheet.AddDataValidation("E2:E100", DataValidation.Compare(ComparisonOperator.GreaterThanOrEqual, new DateOnly(2026, 1, 1)));
+sheet.AddDataValidation("F2:F100", DataValidation.Custom("COUNTIF($F$2:$F$100,F2)=1") with
+{
+    Alert = ValidationAlert.Warning,                // asks instead of refusing
+    ErrorMessage = "The id is already used.",
+});
+```
+
+The rules only check what a person types in Excel: values written here are never checked.
+
+## 34. Rich text
+
+`Cell.FromRichText` writes text in which parts have fonts of their own: bold, italic, underlined,
+struck through, superscript, subscript, a colour, a size or a font. What a run leaves out it takes
+from the cell's style. The cell's `Value` is the whole text, so formulas and readers that know
+nothing of the formatting see ordinary text, and `Cell.RichText` gives the runs, also of a file's
+own cells and in the streaming reader (`Row.TryGetRichText`). A run read from a file keeps what the model does not know (a theme colour, the font
+family) while its formatting is unchanged, also when the cell is moved, sorted or copied.
+
+<!-- example: rich-text -->
+```csharp
+RichText total = new(
+    new RichTextRun("Total: "),
+    new RichTextRun("1 600 kr") { Bold = true, FontColor = "#C00000" },
+    new RichTextRun(" (incl. VAT"),
+    new RichTextRun("1") { Superscript = true },
+    new RichTextRun(")"));
+
+sheet["A1"] = Cell.FromRichText(total).FontSize(14);    // the cell's font is the runs' default
+
+Cell read = sheet["A1"];
+Console.WriteLine(read.Value);                           // Total: 1 600 kr (incl. VAT1) – the plain text
+Console.WriteLine(read.RichText!.Runs[1].Bold);          // True
+```
+
+## 35. Changing tables
+
+A table, the file's own or one added with `AddTable`, changes after it is there. `ResizeTable`
+does what Excel's Resize Table does: the range is the whole table, totals row included, the heading
+row stays, and a new column takes its heading from its cell. `AddTableRow` puts a row under the
+data, above the totals row, with the style of the row above and the formula of a calculated
+column; nothing is pushed down, so the row under the table must be empty. `RemoveTable` is
+Convert to Range: the cells stay, and formulas and defined names that referred to the table get
+its cells, written as Excel writes them (`Orders!$B$2:$B$9`, and `Orders!$B2` for `[@Amount]`).
+
+<!-- example: tables-change -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("orders-template.xlsx");
+
+if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Orders").IsSuccess(out Worksheet? sheet) == false)
+{
+    return;
+}
+
+foreach ((string customer, double amount) in new[] { ("Ek AB", 1200.0), ("Lind HB", 640.0) })
+{
+    // A row under the table's data: the totals row moves down, calculated columns get their formula.
+    if (sheet.AddTableRow("Orders", [customer, amount]).IsFailure(out error, out _) == true)
+    {
+        Console.WriteLine(error);                   // Conflict: the row under the table is not empty
+
+        return;
+    }
+}
+
+sheet["D1"] = "Paid";
+sheet.ResizeTable("Orders", "A1:D4");               // one column more; D1 is its heading
+
+sheet.RemoveTable("Old");                           // the cells stay; Old[Amount] becomes Orders!$F$2:$F$9
+
+await book.SaveAsync("orders.xlsx");
+```
+
+A table filled by a query cannot be resized here, nor the columns of a table a slicer filters; a
+table a pivot table is made from cannot be removed. These give `Invalid`.
+
+## 36. Named styles and themes
+
+`NamedStyle` is a style from Excel's Cell Styles gallery: Title, Heading 1–4, Total, Good, Bad,
+Neutral, Input, Output, Calculation, Check Cell, Linked Cell, Note, Warning Text, Explanatory Text,
+Percent and the accent styles (`NamedStyle.Accent(3, 40)` is "40% - Accent3"), written as Excel
+writes them, borders and all, so that Excel shows them under its own name in every language. A
+style of your own is `new NamedStyle(name, style)`. `Cell.Named` or `Style.NamedStyle` gives a cell
+one; what the cell's style sets besides wins. In an opened file the file's own style of that name is
+used, and `Style.NamedStyle` tells which one a cell has.
+
+Colours can be theme colours (`ThemeColors.Accent1`, `Text2` …) wherever a `Style` takes a colour,
+and they change with the theme. `Workbook.Theme` is the file's theme, its twelve colours and two
+fonts; setting it (`Theme.Office`, `Theme.Office2023` or one with your colours) writes the theme, and
+a new workbook's default font becomes the theme's body font.
+
+<!-- example: named-styles -->
+```csharp
+book.Theme = Theme.Office2023 with { Accent1 = "#7030A0" };      // the workbook's colours and fonts
+
+sheet["A1"] = Cell.Of("Budget 2026").Named(NamedStyle.Title);
+sheet["A3"] = Cell.Of("Costs").Named(NamedStyle.Heading2);
+sheet["B4"] = Cell.Of(1200).Named(NamedStyle.Good);
+sheet["B5"] = Cell.Of(-300).Named(NamedStyle.Bad);
+sheet["B6"] = Cell.Of(900).Named(NamedStyle.Total);
+
+NamedStyle note = new("Fine print", new Style { Italic = true, FontColor = ThemeColors.Accent1 });
+sheet["A8"] = Cell.Of("Figures in thousands").Named(note);   // in the gallery under its own name
+sheet["A9"] = Cell.Of("Purple").Background(ThemeColors.Accent1).FontColor(ThemeColors.Background1);
+```
+
+Charts and colour scales take `#RRGGBB` only. A tinted theme colour read from a file (a lighter
+accent) reads as null; the cell keeps it while its style is unchanged.
+
+## 37. Borders and more cell formats
+
+`Style.Border` is a `CellBorder`: a `BorderLine` (style and colour) on each side and a diagonal;
+`CellBorder.All` and `Under` are the usual ones, and `Cell.Border` sets one. A style also takes
+`Strikethrough`, `DoubleUnderline`, `Indent`, `TextRotation` (−90 to 90 degrees) or `VerticalText`,
+`ShrinkToFit`, and a patterned fill (`Pattern`, `PatternColor` over `Background`). They are written as
+Excel writes them, and read back from files, the file's borders included.
+<!-- example: borders -->
+```csharp
+sheet["A1"] = Cell.Of("Total").Bold().Border(CellBorder.Under(BorderStyle.DoubleLine));
+sheet["B2"] = Cell.Of(1200).Border(CellBorder.All(BorderStyle.Thin, "#808080"));
+sheet["C2"] = Cell.Of("Overdue").WithStyle(new Style
+{
+    Border = new CellBorder { Left = new BorderLine(BorderStyle.Thick, ThemeColors.Accent2) },
+    Pattern = CellPattern.LightUp,                  // stripes in PatternColor over Background
+    PatternColor = "#C00000",
+    Background = "#FFF2CC",
+});
+sheet["D2"] = Cell.Of("old price").Strikethrough();
+sheet["E1"] = Cell.Of("Quarter").WithStyle(new Style { TextRotation = 45 });
+sheet["F2"] = Cell.Of("Sub-item").WithStyle(new Style { Indent = 2, ShrinkToFit = true });
+```
+
+## 38. Defined names
+
+`Workbook.DefineName` defines a name, or gives one a new formula, for the workbook or a sheet, as
+Formulas, Define Name does; `RemoveName` takes it away and `Names` lists them, the file's included.
+A name that is not one Excel takes (a cell reference, a space) gives `Invalid`. The names follow rows
+and columns inserted and deleted and sheets renamed, as the file's own do.
+<!-- example: names -->
+```csharp
+book.DefineName("VAT", "0.25");
+book.DefineName("Sales", "Data!$B$2:$B$13");
+book.DefineName("Region", "\"North\"", report);           // local to the sheet
+
+report["A1"] = Cell.FromFormula("SUM(Sales)*(1+VAT)");
+
+foreach (DefinedNameInfo name in book.Names)
+{
+    Console.WriteLine($"{name.Name} = {name.Formula} ({name.Sheet ?? "workbook"})");
+}
+
+book.RemoveName("Region", report);
+```
+
+## 39. Listing and removing
+
+`Hyperlinks`, `ConditionalFormats`, `DataValidations`, `Notes` and `Comments` list what a sheet has,
+the file's included, where it is now. `RemoveNote`, `RemoveComment` and `RemoveHyperlink` take away
+what a cell has; `ClearConditionalFormats` and `ClearDataValidation` take a range's cells out of the
+rules, as Excel's Clear Rules from Selected Cells does, a rule keeping its other cells. What the file
+had goes from its parts when it is saved, in order with rows and columns inserted and deleted.
+<!-- example: remove -->
+```csharp
+foreach (ConditionalFormatInfo rule in sheet.ConditionalFormats)
+{
+    Console.WriteLine($"{rule.Type} on {rule.Ranges}");
+}
+
+sheet.ClearConditionalFormats("B10:B20");           // the rule keeps B2:B9
+sheet.ClearDataValidation("C2:C20");
+sheet.RemoveNote("D2");
+sheet.RemoveHyperlink("A1");
+Console.WriteLine(sheet.RemoveComment("E5").Status); // NotFound
+```
+
+## 40. Pictures and charts of a file
+
+`Worksheet.Drawings` lists the pictures, charts, shapes and groups on a sheet, the file's included:
+the name Excel's Selection Pane shows, what it is and the cells it is drawn over. `MoveDrawing`
+draws one over other cells and `RemoveDrawing` takes it away, the file's or one added with a name.
+<!-- example: drawings -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("dashboard.xlsx");
+
+if (opened.IsFailure(out string? error, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+Worksheet sheet = book.Sheets[0];
+
+foreach (DrawingInfo drawing in sheet.Drawings)
+{
+    Console.WriteLine($"{drawing.Name}: {drawing.Kind} over {drawing.Area}");
+}
+
+string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+sheet.MoveDrawing(chart, "J2:P20");
+sheet.RemoveDrawing("Old logo");
+await book.SaveAsync("dashboard.xlsx");
+```
+
+## 41. Pictures in cells
+
+`Cell.FromPicture` places a picture in a cell, as Excel 365's Place in Cell does: it fits the cell and
+moves, sorts and filters with it. Both writers write it as Excel does, as a rich value; formulas that
+refer to the cell see `#VALUE!`, as Excel stores it. An opened file's own pictures in cells are read, and
+new ones go beside them and its dynamic arrays; a file with other rich values (data types) takes none:
+saving throws, and `AddPicture` is the way there.
+<!-- example: cell-pictures -->
+```csharp
+sheet["A1"] = "Product";
+sheet["B1"] = "Picture";
+sheet["A2"] = "Chair";
+sheet["B2"] = Cell.FromPicture(logo);               // Place in Cell: sized to the cell, sorts with it
+```
+
+## 42. Find and replace
+
+`FindAll`, `Find` and `Replace` do what Excel's Find and Replace does, on a sheet or the whole
+workbook, with its options in `FindOptions`: where to look (`Formulas`, `Values`, `Notes`, `Comments`),
+`MatchCase`, `MatchEntireCell`, the `Order` (by rows or by columns) and a `Range`. The text takes
+Excel's wildcards. In formulas the search sees the file's English form (`SUM`, commas), not the language
+Excel runs in; a constant is replaced in the text it was entered as and read again, so that a number
+stays a number, but text never becomes a formula. A replacement that would break a formula changes
+nothing and is `Invalid`.
+<!-- example: find-replace -->
+```csharp
+// Excel's wildcards: * any characters, ? one, ~ before either to find it as itself.
+const string Outdated = "*(old)";
+
+foreach (CellAddress cell in sheet.FindAll(Outdated, new FindOptions { MatchEntireCell = true }))
+{
+    Console.WriteLine(cell);                         // A2, A3
+}
+
+sheet.Replace(" (old)", "");                         // text in the cells, and in formulas
+book.Replace("Rates!", "Prices2027!");               // every sheet; Invalid if a formula would break
+
+Result<CellAddress> total = sheet.Find("Total", new FindOptions { LookIn = FindIn.Values, MatchCase = true });
+```
+
+## 43. Checkboxes in cells
+
+`Cell.Checkbox()` (or `Style.Checkbox`) shows the cell as Excel 365's checkbox: ticked for TRUE, empty
+for FALSE, and a click changes the value, so formulas can count the ticks. Both writers write it, the
+readers read it, and an opened file's own checkboxes are kept. Older Excel shows TRUE and FALSE.
+<!-- example: checkboxes -->
+```csharp
+sheet["A1"] = "Task";
+sheet["B1"] = "Done";
+sheet["A2"] = "Order chairs";
+sheet["B2"] = Cell.Of(true).Checkbox();             // ticked; a click in Excel 365 changes it
+sheet["A3"] = "Book the room";
+sheet["B3"] = Cell.Of(false).Checkbox();
+sheet["C1"] = Cell.FromFormula("COUNTIF(B2:B3,TRUE)");
+```
+
+## 44. Typed lists in a workbook
+
+The `[KalkylRow]` types of scenario 1 also go into the document model: `Write` puts a header and the
+items anywhere on a sheet, `WriteTable` makes an Excel table of them, `Append` adds rows under the
+header a sheet has (matched by name, so the columns may be in any order), and `Read` and `ReadTable`
+read them back, each row a `Result` as in `ReadAsync`. Formula cells give their last calculated values.
+<!-- example: typed-document -->
+```csharp
+// A header and one row per item, anywhere on a sheet, or as an Excel table.
+sheet.Write(LoadCustomers());
+report.WriteTable(LoadCustomers(), new Table("Customers"), new CellAddress(3, 1));
+
+// More rows under the header the sheet has, matched by name.
+sheet.Append([new Customer { Name = "Grace", Balance = 3m }]);
+
+foreach (Result<Customer> row in sheet.Read<Customer>())
+{
+    if (row.IsSuccess(out Customer? customer) == true)
+    {
+        Console.WriteLine(customer.Name);
+    }
+}
+
+IReadOnlyList<Result<Customer>> fromTable = book.ReadTable<Customer>("Customers");
+```
+
+## 45. Changing the charts of a file
+
+`ReadChart` tells what a chart of an opened file is now (title, types, series), and `SetChartTitle`,
+`SetChartSeries`, `RemoveChartSeries` and `SetChartType` change it where it is, keeping its look: the
+fonts, colours, axes and legend Excel gave it. The changes follow rows and columns inserted or deleted
+after them. Column, bar, line, area, pie and doughnut charts change type among themselves (see
+scenario 50 for combinations and 3D); for anything else, remove the chart and add a new one.
+<!-- example: chart-edit -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+Worksheet sheet = book.Sheets[0];
+string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+
+if (sheet.ReadChart(chart).IsSuccess(out ChartDetails? details) == true)
+{
+    Console.WriteLine($"{details.Title}: {details.Types[0]}, values {details.Series[0].Values}");
+}
+
+// The chart keeps its look: only what is set changes.
+sheet.SetChartTitle(chart, "Sales 2026");
+sheet.SetChartSeries(chart, 0, new ChartSeries("2026", "C2:C13", "A2:A13"));
+sheet.SetChartType(chart, ChartType.Line);           // column, bar, line, area, pie, doughnut
+await book.SaveAsync("sales.xlsx");
+```
+
+## 46. Tracing formulas and keeping only values
+
+`Precedents` gives the ranges a cell's formula reads and `Dependents` the formulas that read a cell, as
+Excel's Trace Precedents and Trace Dependents; with `direct: false` they go on level by level, and they
+cross to other sheets, which Excel only points at. `ConvertToValues` on a range, a sheet or the workbook
+replaces formulas by the values they last had, as Paste Values over the same cells; a dynamic array
+becomes its values in every cell it spilled into.
+<!-- example: trace-values -->
+```csharp
+foreach (SheetRange range in budget.Precedents("B6", direct: false))
+{
+    Console.WriteLine(range);                         // Budget!B4, then Budget!B2:B3
+}
+
+foreach (FoundCell cell in budget.Dependents("B2", direct: false))
+{
+    Console.WriteLine($"{cell.Sheet.Name}!{cell.Cell}");  // B4, B6
+}
+
+// A copy to send on: the numbers stay, the formulas go (Paste Values).
+int replaced = book.ConvertToValues();
+await book.SaveAsync("budget-values.xlsx");
+```
+
+## 47. AutoFill and subtotals
+
+`AutoFill` does what dragging the fill handle does: numbers continue their straight line, dates go on by
+days, months or years, `Item 1` counts on, day and month names go round their list in the language of
+`Workbook.Culture`, and formulas move; each column's examples are split into runs as Excel splits them.
+`Subtotal` is Data, Subtotal: a row under (or above) each group with `SUBTOTAL` formulas and the group's
+name in bold, a grand total, and two levels of outline; `RemoveSubtotals` takes them away again. The
+labels are Excel's, in Swedish or English.
+<!-- example: fill-subtotal -->
+```csharp
+sheet["A1"] = "Month";
+sheet["B1"] = "Region";
+sheet["C1"] = "Sales";
+sheet["A2"] = "Jan";                                  // Jan, Feb, Mar … in Workbook.Culture's language
+sheet["C2"] = 100;
+sheet["C3"] = 120;
+sheet.AutoFill("A2", "A2:A7");
+sheet.AutoFill("C2:C3", "C2:C7");                     // 100, 120, 140 … the straight line through them
+sheet["B2"] = "North";
+sheet.AutoFill("B2", "B2:B4");                        // text without a number is copied
+sheet["B5"] = "South";
+sheet.AutoFill("B5", "B5:B7");
+
+// Data, Subtotal: a total under each region, a grand total, and the outline to fold them.
+Result<int> added = sheet.Subtotal("A1:C7", groupBy: 1, SubtotalFunction.Sum, totalColumns: [2]);
+```
+
+## 48. Goal Seek and iterative calculation
+
+`GoalSeekAsync` finds the value of a cell that makes a formula give a goal, as What-If Analysis, Goal
+Seek, recalculating as it tries. `Workbook.Iteration` turns on iterative calculation, which is read from
+and saved in the file: the formulas of a circular reference are calculated in rounds, from their last
+values, until they change by less than `MaxChange` or `MaxIterations` rounds are done, as in Excel. The
+new functions `TRIMRANGE` and `PERCENTOF` are calculated, trim references such as `SUM(B:.B)` take the used
+part of a range, and `IMAGE` is checked and shows `#VALUE!` until Excel fetches its picture.
+<!-- example: goal-seek -->
+```csharp
+Workbook book = Workbook.Create();
+
+if (book.AddSheet("Loan").IsFailure(out _, out _, out Worksheet? loan) == true)
+{
+    return;
+}
+
+loan["B1"] = 0.05;                                   // the yearly rate
+loan["B2"] = Cell.FromFormula("PMT(B1/12,360,-200000)");
+
+// What rate gives a payment of 1 200 a month? The rate stays in B1.
+if ((await loan.GoalSeekAsync("B2", 1200, "B1")).IsSuccess(out double rate) == true)
+{
+    Console.WriteLine($"{rate:P2}");                  // 6.01 %
+}
+
+// A circle (fee = 2 % of the total, which includes the fee) settles with iterative calculation.
+book.Iteration = new IterativeCalculation(MaxIterations: 100, MaxChange: 0.001);
+loan["D1"] = 1000;
+loan["D2"] = Cell.FromFormula("D3*0.02");
+loan["D3"] = Cell.FromFormula("D1+D2");
+await book.RecalculateAsync();                        // D3 is 1020.41
+```
+
+## 49. Changing the rules and pivot tables of a file
+
+The conditional formats and data validations of an opened file change where they are, by their place
+in `ConditionalFormats` and `DataValidations`: `SetConditionalFormatRange`, `SetConditionalFormatFormulas`
+and `RemoveConditionalFormat`, and the same for validations, keeping everything else the rule has (a data
+bar keeps its newer settings). `ReadPivotTable` gives a pivot table, the file's too, as a `PivotTable`,
+and `ReplacePivotTable` puts a changed one in its place, drawn into the cells at once.
+<!-- example: rules-pivots -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+Worksheet sheet = book.Sheets[0];
+
+// The file's own rules, by their place in the lists, keep what they do not change.
+sheet.SetConditionalFormatFormulas(0, "20");
+sheet.SetConditionalFormatRange(0, "C2:C100");
+sheet.SetDataValidationFormulas(0, "\"Yes,No,Maybe\"");
+
+// A pivot table as a PivotTable: move a field, and draw it again in its place.
+if (book.ReadPivotTable("ByRegion").IsSuccess(out PivotTable? pivot) == true)
+{
+    book.ReplacePivotTable("ByRegion", pivot with { Rows = ["Item"], Columns = ["Region"] });
+}
+
+await book.SaveAsync("sales.xlsx");
+```
+
+## 50. Combination charts, pictures in cells of a file and HTML
+
+`SetChartSeriesType` gives one series its own type, which makes a combination chart, and `SetChartType`
+now also changes a combination chart, goes between column, bar, line or area and pie or doughnut (the
+axes follow), and changes 3D charts among themselves. The pictures an opened file has placed in cells
+are `Cell.Picture`, and more can be placed beside them and its dynamic arrays. `ToHtml` gives cells as an
+HTML table with inline styles, and `SaveAsHtmlAsync` a whole page.
+<!-- example: combo-html -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+Worksheet sheet = book.Sheets[0];
+string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+
+// Columns with a line: one series gets its own type (Change Series Chart Type).
+sheet.SetChartSeriesType(chart, 1, ChartType.Line);
+
+// Pictures placed in cells (logo: a Picture from Picture.FromFileAsync), also in a file whose own
+// pictures in cells and dynamic arrays are read.
+sheet["A7"] = Cell.FromPicture(logo);
+
+// The cells as an HTML table with inline styles, for a page or an e-mail.
+string table = sheet.ToHtml("A1:C5");
+await using FileStream page = File.Create("sales.html");
+await sheet.SaveAsHtmlAsync(page);
+await book.SaveAsync("sales.xlsx");
+```
+
+## 51. Changing sparklines and splitting the window
+
+`SparklineGroups` lists the sparkline groups a sheet has, the file's own first, with their settings, cells
+and data. `SetSparklines` changes one (colours, type, markers, axis, other data, other cells) and
+`RemoveSparklines` takes one away; a group of the file keeps what is not changed, such as its theme
+colours. `SplitPanes` splits the window as View, Split does, and `SplitRows` and `SplitColumns` read a
+split a file has.
+<!-- example: sparklines-panes -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+Worksheet sheet = book.Sheets[0];
+
+// The file's sparkline groups: settings, cells and data.
+SparklineGroupInfo trend = sheet.SparklineGroups[0];
+Console.WriteLine($"{trend.Sparklines.Type} over {trend.Sparklines.Data} in {trend.Location}");
+
+// Change a group with `with`: colour, high point, other data (the sparklines follow its rows).
+sheet.SetSparklines(0, trend.Sparklines with { Color = "#00B050", ShowHigh = true, Data = "B2:G4" });
+
+// Move a group to other cells, or take one away.
+sheet.SetSparklines(1, sheet.SparklineGroups[1].Sparklines, "P2:P4");
+sheet.RemoveSparklines(1);
+
+// Split the window after two rows and one column (View, Split); FreezePanes unfreezes it.
+sheet.SplitPanes(2, 1);
+await book.SaveAsync("sales.xlsx");
+```
+
+## 52. Document properties
+
+`Workbook.Properties` has what File, Info and the Properties dialog show: title, subject, author, keywords,
+comments, category, status, company, manager, the dates and the custom properties. An opened file's own; a new
+workbook has none, and empty properties are not written. Only what changed is written back, so the sheet list
+Excel keeps in the file and a custom property of a kind Excel cannot make stay. A custom date is local time, as
+in Excel: the file holds it in UTC. `XlsxWriter.Properties` and `XlsxReader.GetPropertiesAsync` do the same for
+the streaming writer and reader.
+<!-- example: document-properties -->
+```csharp
+Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+{
+    return;
+}
+
+// What File, Info shows: title, author, company, dates.
+DocumentProperties properties = book.Properties;
+Console.WriteLine($"{properties.Title} by {properties.Author}, saved {properties.Modified:yyyy-MM-dd}");
+
+properties.Title = "Budget 2027";
+properties.Company = "Example AB";
+properties.Modified = DateTimeOffset.UtcNow;
+
+// Custom properties: text, a number, TRUE or FALSE, or a date.
+properties.SetCustom("Version", 3);
+properties.SetCustom("Approved", true);
+properties.SetCustom("Due", new DateTime(2027, 1, 31));
+properties.RemoveCustom("Department");
+
+// Only what changed is written; the rest of the file's properties stays.
+await book.SaveAsync("budget.xlsx");
+
+// The streaming reader and writer have them too.
+Result<XlsxReader> reading = await XlsxReader.OpenAsync("budget.xlsx");
+
+if (reading.IsSuccess(out XlsxReader? reader) == true)
+{
+    await using (reader)
+    {
+        DocumentProperties read = await reader.GetPropertiesAsync();
+        Console.WriteLine(string.Join(", ", read.Custom.Select(custom => custom.Name)));
+    }
+}
+```
 
 ## The API at a glance
 
@@ -1800,9 +2385,9 @@ with the older Standard encryption (Excel 2007) or a certificate are refused wit
 | `KalkylMapping` | The extension methods `SheetWriter.WriteAsync(items)` and `SheetReader.ReadAsync<T>()`. | 2 |
 | `IKalkylRow<T>`, `KalkylMap<T>`, `KalkylColumnInfo` | Implemented by the generator: `T.KalkylMap` has `Columns`, `ToCells(item)` and `FromRow(row)`. Generic code can ask for `where T : IKalkylRow<T>`. | 3 |
 | `KalkylCells`, `MappedRow` | Used by the generated code; hidden from IntelliSense. | — |
-| `XlsxWriter`, `SheetWriter` | Streaming writer: `CreateAsync(path)` or `(stream, leaveOpen)`, `AddSheetAsync`, `CompleteAsync` (or `await using`); per sheet `SetColumnWidth`, `FreezePanes`, `SetView`, `EnableAutoFilter`, `WriteRowAsync`, `RowCount`, `IsFinished`, and `AddChart`, `AddPicture`, `AddShape`, `AddGroup`, `AddHyperlink`, `AddConditionalFormat`. | 4, 5, 20 |
+| `XlsxWriter`, `SheetWriter` | Streaming writer: `CreateAsync(path)` or `(stream, leaveOpen)`, `SharedStrings`, `Password`, `AddSheetAsync`, `CompleteAsync` (or `await using`); per sheet `SetColumnWidth`, `FreezePanes`, `SetView`, `EnableAutoFilter`, `WriteRowAsync`, `RowCount`, `IsFinished`, and `AddChart`, `AddPicture`, `AddShape`, `AddGroup`, `AddHyperlink`, `AddConditionalFormat`. | 4, 5, 20 |
 | `XlsxReader`, `SheetReader`, `SheetInfo`, `SheetVisibility` | Streaming reader: `OpenAsync(path or stream, limits)`, `Sheets` (`Name`, `Index`, `Visibility`: `Visible`, `Hidden`, `VeryHidden`), `Sheet(name or index)`, `ReadRowsAsync`, `Uses1904Dates`. | 6 |
-| `Row` | One row: `Index`, `Cells`, `ColumnCount`, `IsEmpty`, `row[column]`, `TryGetText`, `TryGetNumber`, `TryGetBool`, `TryGetDate`. | 6 |
+| `Row` | One row: `Index`, `Cells`, `ColumnCount`, `IsEmpty`, `row[column]`, `TryGetText`, `TryGetRichText`, `TryGetNumber`, `TryGetBool`, `TryGetDate`. | 6 |
 | `KalkylLimits` | `Default`, `Unlimited` and `with { MaxUncompressedBytes, MaxCells, MaxSharedStrings, MaxArrayCells, StrictZip }`. | 7 |
 | `KalkylError`, `KalkylErrorKind` | `ErrorKind()` on a result or exception: `NotFound`, `NotXlsx`, `Damaged`, `TooLarge`, `Inaccessible`, `PasswordProtected`, `Unknown`. | 7, 32 |
 | `CellValue`, `CellKind` | A value: `Text`, `Number`, `Bool`, `Date`, `Error` or `Empty`, with `TryGet…`. | 8 |
@@ -1819,7 +2404,7 @@ with the older Standard encryption (Excel 2007) or a certificate are refused wit
 | `ShapeGroup`, `GroupItem`, `DrawingBounds` (Avig.OpenXml.Drawing) | Shapes and pictures as one (`Items`, `Link`); a place on the sheet in points, EMU or `Length` (`FromPoints`, `FromEmu`). | 20 |
 | `Fill`, `GradientStop`, `FillPattern`, `Outline`, `LineDash`, `Shadow` (Avig.OpenXml.Drawing) | `Fill.None`, `Solid(color, transparency)`, `Gradient(angle, stops)` or `Gradient(from, to, angle)`, `Pattern(pattern, foreground, background)`, `Picture(picture)` (shapes only); `Outline(color, width)` with `Dash` and `Transparency`, `Outline.None`; `Shadow` with `Color`, `Transparency`, `Blur`, `Distance`, `Angle`. For shapes and charts. | 20, 21 |
 | `Hyperlink` (Avig.OpenXml.Drawing), `HyperlinkExtensions` | `Hyperlink.ToCell(sheet, cell)` (from Avig.Kalkyl) or `ToUrl(url)`, with `Tooltip`: on a shape, a group, a picture, or a cell with `AddHyperlink`. | 20, 22 |
-| `SheetView` | `ShowGridLines`, `ShowHeaders`, `Zoom`, `TabColor`, `ActiveCell`, `RightToLeft`; `SetView` on the streaming writer, `Worksheet.View`. | 22 |
+| `SheetView` | `ShowGridLines`, `ShowHeaders`, `Zoom`, `TabColor`, `ActiveCell`, `RightToLeft`; `SetView` on the streaming writer, `Worksheet.View`. Frozen and split panes: `Worksheet.FreezePanes`, `FrozenRows`, `FrozenColumns`, `SplitPanes`, `SplitRows`, `SplitColumns`. | 22, 51 |
 | `ConditionalFormat`, `ComparisonOperator`, `IconSetKind` | `AddConditionalFormat` on both writers. Comparisons `Equal`, `NotEqual`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`; 17 icon sets from `ThreeArrows` to `FiveQuarters`. | 17 |
 | `Workbook.HasMacros`, `RemoveMacros` | Find and drop a VBA project. | 18 |
 | `ActiveContent`, `Workbook.ActiveContent`, `ExternalReferences`, `RemoveActiveContent` | What can act on its own (`Macros`, `ActiveX`, `EmbeddedObjects`, `ExternalReferences`, `DataConnections`), the external links as `OpcExternalRelationship` (`SourcePart`, `Kind`, `Target`), and a save without any of it. `XlsxReader.GetActiveContentAsync` and `GetExternalReferencesAsync` on the streaming reader. | 19 |
@@ -1827,16 +2412,36 @@ with the older Standard encryption (Excel 2007) or a certificate are refused wit
 | `Slicer` | `Worksheet.AddSlicer(slicer, area)`: `Field`, `PivotTables`, `Selected`, `Caption`, `ShowCaption`, `Style`, `Columns`, `ItemHeight`, `Name`. | 23 |
 | `PivotTableInfo`, `PivotCacheInfo` | `Workbook.PivotTables` and `PivotCaches`: what the workbook has (`Name`, `Sheet`, `Location`, `CacheId`; `Source`, `Fields`, `RecordCount`, `RefreshOnLoad`); `RefreshPivotTablesOnOpen`. | 23 |
 | `Table`, `TableStyle`, `TotalsFunction`, `TableInfo`, `FxTable` | `Worksheet.AddTable(table, range)`: `Style`, `HeaderRow`, `FilterButtons`, `BandedRows`, `BandedColumns`, `FirstColumn`, `LastColumn`, `Totals` (`Sum`, `Average`, `Count`, `CountNumbers`, `Max`, `Min`, `StandardDeviation`, `Variance`), `TotalsLabel`; `Workbook.Tables`; `Fx.Table(name)` with `[column]`, `Columns`, `ThisRow`, `Header`, `Total`, `All`, `Headers`, `Totals`, and `Fx.Name(name)` for defined names. Document model only. | 24 |
-| `Sparklines`, `SparklineType`, `SparklineEmptyCells`, `SparklineScale` | `Worksheet.AddSparklines(sparklines, location)` and `SheetWriter.AddSparklines`: `Line`, `Column`, `WinLoss`; `ShowMarkers`, `ShowHigh`, `ShowLow`, `ShowFirst`, `ShowLast`, `ShowNegative`, `ShowAxis`, `ShowHidden`, a colour for each, `LineWeight`, `EmptyCells`, `MinimumScale`/`MaximumScale`, `Minimum`/`Maximum`. | 25 |
+| `Sparklines`, `SparklineType`, `SparklineEmptyCells`, `SparklineScale` | `Worksheet.AddSparklines(sparklines, location)` and `SheetWriter.AddSparklines`: `Line`, `Column`, `WinLoss`; `ShowMarkers`, `ShowHigh`, `ShowLow`, `ShowFirst`, `ShowLast`, `ShowNegative`, `ShowAxis`, `ShowHidden`, a colour for each, `LineWeight`, `EmptyCells`, `MinimumScale`/`MaximumScale`, `Minimum`/`Maximum`. `Worksheet.SparklineGroups` (`SparklineGroupInfo` with `Sparklines`, `Cells` as `SparklineCell`, `Location`, `FromFile`), `SetSparklines(index, sparklines)` or `(index, sparklines, location)`, `RemoveSparklines(index)`. | 25, 51 |
 | `RowOptions` | `Worksheet.SetRowHeight`, `SetRowHidden`, `SetColumnHidden`, `GroupRows`, `GroupColumns`, `UngroupRows`, `UngroupColumns` and their getters; `InsertRows`, `DeleteRows`, `InsertColumns`, `DeleteColumns`; `SheetWriter.WriteRowAsync(cells, RowOptions)` (`Height`, `Hidden`, `OutlineLevel`, `Collapsed`), `SetColumnHidden`, `GroupColumns`. | 26 |
 | `Note`, `NoteInfo` | `Worksheet.AddNote(cell, note)` and `SheetWriter.AddNote`: `Text`, `Author`, `Visible`; `Worksheet.Notes`. | 26 |
 | `PageSetup`, `PageOrientation`, `PaperSize`, `PageMargins`, `HeaderFooter` | `Worksheet.PageSetup` and `SheetWriter.SetPageSetup`: `Orientation`, `Paper`, `Scale`, `FitToWidth`, `FitToHeight`, `Margins` (`Normal`, `Wide`, `Narrow`, `FromCentimeters`), `CenterHorizontally`, `CenterVertically`, `PrintGridlines`, `PrintHeadings`, `Header`, `Footer`, `PrintArea`, `RepeatRows`, `RepeatColumns`, `RowBreaks`, `ColumnBreaks`. | 27 |
-| `SheetProtection` | `Worksheet.Protection` and `SheetWriter.Protect`: `Password` and what the user may do (`FormatCells`, `InsertRows`, `Sort`, `AutoFilter` …, `SelectLockedCells`, `SelectUnlockedCells`); `Style.Unlocked`, `Style.HideFormula`, `Cell.Unlock()`. | 27 |
+| `SheetProtection` | `Worksheet.Protection` (and `IsProtected`, which also tells an opened file's own protection) and `SheetWriter.Protect`: `Password` and what the user may do (`FormatCells`, `InsertRows`, `Sort`, `AutoFilter` …, `SelectLockedCells`, `SelectUnlockedCells`); `Style.Unlocked`, `Style.HideFormula`, `Cell.Unlock()`. | 27 |
 | `SortKey`, `FilterCriteria`, `FilterOperator` | `Worksheet.Sort(range, keys)` (`Column`, `Descending`), `Filter(column, criteria)` with `FilterCriteria.Values(…)` or `Where(operator, value)` (`Equal`, `NotEqual`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`), `ClearFilters`; `AutoFitColumns` and `SheetWriter.FitWidth`; `MergeCells`, `UnmergeCells`, `MergedCells` (merging on both writers). | 28 |
 | `Workbook.CopySheet`, `Worksheet.CopyRange` | A copy of a sheet, last in the workbook; cells copied to a place on the same or another sheet. | 29 |
 | `CsvOptions` | `Worksheet.ImportCsvAsync(path or stream, options)` and `ExportCsvAsync`: `Delimiter`, `Culture`, `DetectTypes`, `Encoding`, `Start`, `EscapeFormulas`. | 30 |
 | `Comment`, `CommentReply`, `CommentInfo` | `Worksheet.AddComment(cell, comment)` and `SheetWriter.AddComment`: `Author`, `Text`, `Date`, `Done`, `Replies`; `Worksheet.Comments`. | 31 |
 | `WorkbookProtection` | `Workbook.Protection` and `XlsxWriter.Protection`: `Password`, `LockStructure`, `LockWindows`; `Workbook.Password` and `OpenAsync(path or stream, password)` for an encrypted file. | 32 |
+| `DocumentProperties`, `CustomProperty` | `Workbook.Properties`, `XlsxWriter.Properties` and `XlsxReader.GetPropertiesAsync`: `Title`, `Subject`, `Author`, `Keywords`, `Description`, `Category`, `Status`, `LastModifiedBy`, `Company`, `Manager`, `HyperlinkBase`, `Created`, `Modified`; `Custom`, `SetCustom(name, value)`, `RemoveCustom`, `TryGetCustom`. | 52 |
+| `DataValidation`, `ValidationType`, `ValidationAlert` | `AddDataValidation(range, rule)` on both writers: `List`, `ListFrom`, `Compare`, `Between`, `NotBetween`, `Custom` (`WholeNumber`, `Number`, `Date`, `Time`, `TextLength`); `AllowBlank`, `ShowDropDown`, `ShowInputMessage`, `ShowErrorMessage`, `InputTitle`, `InputMessage`, `ErrorTitle`, `ErrorMessage`, `Alert` (`Stop`, `Warning`, `Information`). | 33 |
+| `RichText`, `RichTextRun` | `Cell.FromRichText(text)` and `Cell.RichText`: `Runs`, `Text`; per run `Text`, `Bold`, `Italic`, `Underline`, `Strikethrough`, `Superscript`, `Subscript`, `FontColor`, `FontSize`, `FontName`. | 34 |
+| `Worksheet.ResizeTable`, `AddTableRow`, `RemoveTable` | A table's new range (heading and totals rows included), a row under its data, and the table taken away with its cells kept; for the file's tables and those added with `AddTable`. Document model only. | 35 |
+| `NamedStyle`, `Theme`, `ThemeColors` | `Cell.Named(style)` and `Style.NamedStyle`: Excel's own styles (`Title`, `Heading1`–`Heading4`, `Total`, `Good`, `Bad`, `Neutral`, `Input`, `Output`, `Calculation`, `CheckCell`, `LinkedCell`, `Note`, `WarningText`, `Explanatory`, `Percent`, `Accent1`–`Accent6`, `Accent(n, percent)`) or `new NamedStyle(name, style)`; `Workbook.Theme` with `Office`, `Office2023`, the twelve colours, `MajorFont`, `MinorFont` and `ColorOf`; theme colours by name in any `Style` colour. | 36 |
+| `CellBorder`, `BorderLine`, `BorderStyle`, `CellPattern` | `Style.Border` (`Left`, `Right`, `Top`, `Bottom`, `Diagonal`, `DiagonalUp`, `DiagonalDown`; `CellBorder.All`, `Under`), `Cell.Border`, `Strikethrough`, `DoubleUnderline`, `Indent`, `TextRotation`, `VerticalText`, `ShrinkToFit`, `Pattern` and `PatternColor`. | 37 |
+| `DefinedNameInfo` | `Workbook.DefineName(name, formula, scope)`, `RemoveName`, `Names`. | 38 |
+| `HyperlinkInfo`, `ConditionalFormatInfo`, `DataValidationInfo` | `Worksheet.Hyperlinks`, `ConditionalFormats`, `DataValidations`; `RemoveNote`, `RemoveComment`, `RemoveHyperlink`, `ClearConditionalFormats`, `ClearDataValidation`. | 39 |
+| `DrawingInfo`, `DrawingKind` | `Worksheet.Drawings`, `MoveDrawing(name, area)`, `RemoveDrawing(name)`. | 40 |
+| `Cell.FromPicture`, `Cell.Picture` | A picture placed in a cell, on both writers. | 41 |
+| `FindOptions`, `FindIn`, `SearchOrder`, `FoundCell` | `Worksheet.FindAll`, `Find`, `Replace` and `Workbook.FindAll`, `Replace`: `LookIn` (`Formulas`, `Values`, `Notes`, `Comments`), `MatchCase`, `MatchEntireCell`, `Order` (`ByRows`, `ByColumns`), `Range`. | 42 |
+| `Cell.Checkbox`, `Style.Checkbox` | A checkbox in a cell (Excel 365), on both writers and readers. | 43 |
+| `KalkylMapping` (document model) | `Worksheet.Write(items, topLeft)`, `WriteTable(items, table, topLeft)`, `Append(items)`, `Read<T>()`, and `Workbook.ReadTable<T>(name)`. | 44 |
+| `ChartDetails`, `ChartSeriesInfo` | `Worksheet.ReadChart(name)`, `SetChartTitle`, `SetChartSeries`, `RemoveChartSeries`, `SetChartType`: the charts of an opened file, changed where they are. | 45 |
+| `SheetRange`, `Worksheet.Precedents`, `Dependents`, `ConvertToValues` | Trace Precedents and Dependents (`direct`), and formulas replaced by their values on a range, a sheet or `Workbook.ConvertToValues()`. | 46 |
+| `Worksheet.AutoFill`, `Subtotal`, `RemoveSubtotals`, `SubtotalFunction`, `SummaryRowsBelow` | The fill handle, and Data, Subtotal with its outline. | 47 |
+| `Worksheet.GoalSeekAsync`, `IterativeCalculation`, `Workbook.Iteration` | Goal Seek, and iterative calculation of circular references (calcPr). | 48 |
+| `SetConditionalFormatRange`, `SetConditionalFormatFormulas`, `RemoveConditionalFormat`, `SetDataValidationRange`, `SetDataValidationFormulas`, `RemoveDataValidation`, `ConditionalFormatInfo.Priority`, `Formulas` | The file's own rules (and those added) changed by their place in the lists. | 49 |
+| `Workbook.ReadPivotTable`, `ReplacePivotTable` | A pivot table, the file's too, as a `PivotTable`, and a changed one in its place. | 49 |
+| `Worksheet.SetChartSeriesType`, `ToHtml`, `SaveAsHtmlAsync` | Combination charts; cells as an HTML table or page. | 50 |
 
 ## What goes wrong, and how you hear about it
 

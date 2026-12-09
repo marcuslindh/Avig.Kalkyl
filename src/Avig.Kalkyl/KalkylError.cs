@@ -60,7 +60,7 @@ public static class KalkylError
     internal const string InvalidWorkbookPrefix = "The file is not a valid .xlsx workbook";
 
     /// <summary>How every message about a password-protected file starts.</summary>
-    internal const string PasswordPrefix = "The file is protected with a password";
+    internal const string PasswordPrefix = Avig.OpenXml.OpcErrors.PasswordPrefix;
 
     /// <summary>How every message about a file that is not an .xlsx starts.</summary>
     internal const string NotXlsxPrefix = "The file is not an .xlsx workbook";

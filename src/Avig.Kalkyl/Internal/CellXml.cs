@@ -19,6 +19,9 @@ internal sealed class CellContext
 
     public IReadOnlyList<string> SharedStrings { get; }
 
+    /// <summary>The shared strings with formatting, by index; empty when the file has none.</summary>
+    public IReadOnlyDictionary<int, RichText> RichStrings { get; init; } = new Dictionary<int, RichText>();
+
     public StyleTable Styles { get; }
 
     public bool Uses1904 { get; }
@@ -33,6 +36,9 @@ internal sealed class CellContext
 
     /// <summary>The cm values (1-based indexes into metadata.xml's cellMetadata) that mark a dynamic array.</summary>
     public IReadOnlySet<int> DynamicArrayMetadata { get; init; } = new HashSet<int>();
+
+    /// <summary>The pictures the file placed in cells, by vm value.</summary>
+    public IReadOnlyDictionary<int, Picture> Pictures { get; init; } = new Dictionary<int, Picture>();
 
     /// <summary>The dynamic array formulas seen in the sheet: the cell and the range of its ref.</summary>
     public List<(int Row, int Column, string Range)> DynamicArrays { get; } = [];
@@ -89,7 +95,7 @@ internal static class CellXml
     /// </summary>
     private static readonly HashSet<string> NewerErrors = new(StringComparer.Ordinal) { "#SPILL!", "#CALC!", "#FIELD!", "#BLOCKED!", "#CONNECT!", "#BUSY!", "#UNKNOWN!" };
 
-    public static async Task WriteCellAsync(XmlWriter xml, Cell cell, string reference, int styleIndex, bool uses1904, FormulaOptions options = default)
+    public static async Task WriteCellAsync(XmlWriter xml, Cell cell, string reference, int styleIndex, bool uses1904, FormulaOptions options = default, (string Name, double Size) baseFont = default, SharedStringTable? strings = null, CellPictureTable? pictures = null)
     {
         CellValue value = cell.Value;
         await xml.WriteStartElementAsync(null, "c", null);
@@ -98,6 +104,22 @@ internal static class CellXml
         if (styleIndex != 0)
         {
             await xml.WriteAttributeStringAsync(null, "s", null, styleIndex.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // A picture in the cell: an error value (#VALUE!, as Excel stores it) pointing to its rich value.
+        if (cell.Picture is Picture picture && cell.Formula is null)
+        {
+            if (pictures is null)
+            {
+                throw new InvalidOperationException($"Cell {reference} has a picture placed in it, which cannot be added to this file: its metadata part has more than dynamic arrays and pictures in cells (data types or other rich values from Excel). Add the picture with AddPicture instead.");
+            }
+
+            await xml.WriteAttributeStringAsync(null, "t", null, "e");
+            await xml.WriteAttributeStringAsync(null, "vm", null, pictures.Add(picture).ToString(CultureInfo.InvariantCulture));
+            await xml.WriteElementStringAsync(null, "v", null, "#VALUE!");
+            await xml.WriteEndElementAsync();
+
+            return;
         }
 
         if (cell.Formula is not null)
@@ -148,6 +170,20 @@ internal static class CellXml
 
         switch (value.Kind)
         {
+            case CellKind.Text when cell.RichText is not null:
+                await xml.WriteAttributeStringAsync(null, "t", null, "inlineStr");
+                await xml.WriteStartElementAsync(null, "is", null);
+                await RichTextXml.WriteRunsAsync(xml, cell.RichText, cell.Style, baseFont);
+                await xml.WriteEndElementAsync();
+
+                break;
+
+            case CellKind.Text when strings is not null && value.TryGetText(out string? shared) == true && strings.TryAdd(shared, out int sharedIndex) == true:
+                await xml.WriteAttributeStringAsync(null, "t", null, "s");
+                await xml.WriteElementStringAsync(null, "v", null, sharedIndex.ToString(CultureInfo.InvariantCulture));
+
+                break;
+
             case CellKind.Text:
                 value.TryGetText(out string? text);
                 await xml.WriteAttributeStringAsync(null, "t", null, "inlineStr");
@@ -249,6 +285,7 @@ internal static class CellXml
         string? stored = null;
         string? formula = null;
         string? inline = null;
+        RichText? inlineRich = null;
         bool shared = false;
         SharedOrigin? origin = null;
 
@@ -285,7 +322,7 @@ internal static class CellXml
 
                 if (XmlParts.IsElement(reader, "is") == true)
                 {
-                    inline = await XmlParts.ReadRichTextAsync(reader);
+                    (inline, inlineRich) = await RichTextXml.ReadAsync(reader);
                 }
 
                 if (await ReadAsync(reader, context) == false)
@@ -297,7 +334,7 @@ internal static class CellXml
 
         await ReadAsync(reader, context);
 
-        return Build(type, styleIndex, cellMetadata, stored, inline, formula, arrayRange, shared, origin, rowIndex, column, context);
+        return Build(type, styleIndex, cellMetadata, stored, inline, formula, arrayRange, shared, origin, rowIndex, column, context, inlineRich);
     }
 
     /// <summary>
@@ -627,9 +664,22 @@ internal static class CellXml
     }
 
     /// <summary>The parsed cell from what its XML held.</summary>
-    private static ParsedCell Build(string? type, int styleIndex, int cellMetadata, string? stored, string? inline, string? formula, string? arrayRange, bool shared, SharedOrigin? origin, int rowIndex, int column, CellContext context)
+    private static ParsedCell Build(string? type, int styleIndex, int cellMetadata, string? stored, string? inline, string? formula, string? arrayRange, bool shared, SharedOrigin? origin, int rowIndex, int column, CellContext context, RichText? inlineRich = null)
     {
         CellValue value = ToValue(type, stored, inline, styleIndex, rowIndex, column, context);
+
+        // Text with formatting: the runs of an inline string, or of the shared string it points to.
+        RichText? rich = inlineRich;
+
+        if (type == "s" && context.RichStrings.Count > 0 && int.TryParse(stored, NumberStyles.None, CultureInfo.InvariantCulture, out int index) == true)
+        {
+            context.RichStrings.TryGetValue(index, out rich);
+        }
+
+        if (formula is null && rich is not null)
+        {
+            return new ParsedCell(column, Cell.CreateRich(rich, context.Styles.StyleAt(styleIndex)), styleIndex, shared) { CellMetadata = cellMetadata };
+        }
 
         bool dynamic = formula is not null && arrayRange is not null && context.DynamicArrayMetadata.Contains(cellMetadata) == true;
 

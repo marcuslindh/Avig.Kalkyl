@@ -68,6 +68,14 @@ internal static class PivotReader
             if (type.EndsWith("/slicerCache", StringComparison.Ordinal) == true && (await ReadRootAsync(archive, Ooxml.ResolveTarget(workbookPath, target), cancellationToken)).IsSuccess(out XElement? slicerCache) == true && (string?)slicerCache.Attribute("name") is string name)
             {
                 loaded.SlicerCacheNames.Add(name);
+
+                foreach (XElement tableSlicer in slicerCache.Descendants().Where(element => element.Name.LocalName == "tableSlicerCache"))
+                {
+                    if (int.TryParse((string?)tableSlicer.Attribute("tableId"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int tableId) == true)
+                    {
+                        loaded.SlicedTableIds.Add(tableId);
+                    }
+                }
             }
         }
 
@@ -80,17 +88,17 @@ internal static class PivotReader
 
             Dictionary<string, (string Type, string Target)> relationships = await XmlParts.ReadRelationshipsAsync(archive, Ooxml.RelationshipsPath(source.Path), cancellationToken);
 
-            foreach ((string type, string target) in relationships.Values)
+            foreach ((string relationshipId, (string type, string target)) in relationships)
             {
                 string path = Ooxml.ResolveTarget(source.Path, target);
 
                 if (Ooxml.IsRelationship(type, "pivotTable") == true)
                 {
-                    await TryReadPivotTableAsync(archive, path, sheet, caches, loaded, cancellationToken);
+                    await TryReadPivotTableAsync(archive, path, relationshipId, sheet, caches, loaded, cancellationToken);
                 }
                 else if (Ooxml.IsRelationship(type, "table") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? table) == true)
                 {
-                    AddTable(loaded, table, sheet);
+                    AddTable(loaded, table, sheet, relationshipId, path);
                 }
                 else if (Ooxml.IsRelationship(type, "comments") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? comments) == true)
                 {
@@ -215,7 +223,7 @@ internal static class PivotReader
         return new CacheDefinition(new PivotCacheInfo(cacheId, source, names, records, refresh), names, shared, pivotCacheId);
     }
 
-    private static async Task TryReadPivotTableAsync(ZipArchive archive, string path, Worksheet sheet, Dictionary<string, CacheDefinition> caches, LoadedPivots loaded, CancellationToken cancellationToken)
+    private static async Task TryReadPivotTableAsync(ZipArchive archive, string path, string relationshipId, Worksheet sheet, Dictionary<string, CacheDefinition> caches, LoadedPivots loaded, CancellationToken cancellationToken)
     {
         if ((await ReadRootAsync(archive, path, cancellationToken)).IsFailure(out _, out _, out XElement? root) == true)
         {
@@ -310,10 +318,35 @@ internal static class PivotReader
             RowLines = Lines(Child(root, "rowItems")),
             ColumnLines = Lines(Child(root, "colItems")),
             DataFields = dataFields,
+            PartPath = path,
+            RelationshipId = relationshipId,
+            Definition = root,
+            CacheSource = cache.Info.Source,
         });
     }
 
-    private static void AddTable(LoadedPivots loaded, XElement table, Worksheet sheet)
+    /// <summary>The calculatedColumnFormula of each column that has one, by the column's index.</summary>
+    private static Dictionary<int, string> CalculatedColumns(XElement table)
+    {
+        Dictionary<int, string> formulas = [];
+        int index = 0;
+
+        foreach (XElement column in table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn"))
+        {
+            XElement? formula = column.Elements().FirstOrDefault(element => element.Name.LocalName == "calculatedColumnFormula");
+
+            if (formula is not null && formula.Value.Length > 0 && (string?)formula.Attribute("array") is not ("1" or "true"))
+            {
+                formulas[index] = CellText.Decode(formula.Value);
+            }
+
+            index++;
+        }
+
+        return formulas;
+    }
+
+    private static void AddTable(LoadedPivots loaded, XElement table, Worksheet sheet, string relationshipId, string path)
     {
         if (int.TryParse((string?)table.Attribute("id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) == true)
         {
@@ -346,6 +379,7 @@ internal static class PivotReader
             {
                 loaded.Tables.TryAdd(name, (sheet.Name, range));
                 loaded.TableDefinitions.TryAdd(name, new Formulas.TableDefinition(name, sheet, range, headerRows, totalsRows, columns));
+                loaded.TableParts.TryAdd(name, new FileTablePart(relationshipId, path, id, (string?)table.Attribute("tableType") is "queryTable" or "xml", CalculatedColumns(table)));
             }
         }
     }

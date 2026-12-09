@@ -30,23 +30,43 @@ internal sealed class StyleRegistry
     private readonly Dictionary<(Style Style, string? Format), int> styleIndexes = [];
     private readonly Dictionary<CellFormat, int> formatIndexes = [];
     private readonly List<CellFormat> formats = [];
+
+    /// <summary>The xfComplement index of the checkbox in the feature property bag part; set before the styles are written.</summary>
+    public int CheckboxComplement { get; set; }
+
+    /// <summary>Whether a cell format written here is a checkbox, so that the part with the bags is needed.</summary>
+    public bool UsesCheckbox => formats.Exists(format => format.Checkbox == true);
     private readonly Dictionary<FontKey, int> fontIds = [];
     private readonly List<FontKey> fonts = [];
     private readonly Dictionary<string, int> fillIds = new(StringComparer.Ordinal);
     private readonly List<string> fills = [];
     private readonly Dictionary<string, int> customFormatIds = new(StringComparer.Ordinal);
     private readonly List<(int Id, string Code)> customFormats = [];
+    private readonly int borderBase;
+    private readonly int styleFormatBase;
+    private readonly List<string> borders = [];
+    private readonly Dictionary<string, int> borderIds = new(StringComparer.Ordinal);
+    private readonly List<StyleFormat> styleFormats = [];
+    private readonly List<(string Name, int XfId, int BuiltinId)> namedStyles = [];
+    private readonly Dictionary<NamedStyle, NamedEntry> namedEntries = [];
+    private readonly IReadOnlyList<(string Name, int XfId, int BuiltinId)> fileNamedStyles = [];
+    private readonly IReadOnlyList<(int FormatId, int FontId, int FillId, int BorderId)> fileStyleFormats = [];
+    private readonly bool canAddNamed = true;
+    private readonly string majorFontName;
     private int nextCustomFormatId;
 
-    /// <summary>A registry for a new file: Calibri 11, and the two fills Excel requires first.</summary>
-    public StyleRegistry()
+    /// <summary>A registry for a new file: Calibri 11 (or the theme's body font), and the two fills Excel requires first.</summary>
+    public StyleRegistry(Theme? theme = null)
     {
         fresh = true;
-        baseFontName = "Calibri";
+        baseFontName = theme?.MinorFont ?? "Calibri";
+        majorFontName = theme?.MajorFont ?? MajorFor(baseFontName);
         baseFontSize = 11;
         fontBase = 0;
         fillBase = 2;
         formatBase = 0;
+        borderBase = 1;
+        styleFormatBase = 1;
         nextCustomFormatId = NumberFormats.FirstCustomId;
         FontKey defaultFont = new(false, false, false, null, baseFontSize, baseFontName);
         fonts.Add(defaultFont);
@@ -57,12 +77,18 @@ internal sealed class StyleRegistry
         styleIndexes[(Style.Default, null)] = 0;
     }
 
-    /// <summary>A registry that adds to the styles of an opened file.</summary>
-    public StyleRegistry(StyleTable original)
+    /// <summary>A registry that adds to the styles of an opened file; the theme gives the heading font of a new Title style.</summary>
+    public StyleRegistry(StyleTable original, Theme? theme = null)
     {
         fresh = false;
         baseFontName = original.BaseFontName;
+        majorFontName = theme?.MajorFont ?? MajorFor(baseFontName);
         baseFontSize = original.BaseFontSize;
+        borderBase = original.BorderCount;
+        styleFormatBase = original.StyleFormats.Count;
+        fileNamedStyles = original.NamedStyles;
+        fileStyleFormats = original.StyleFormats;
+        canAddNamed = original.HasStyleLists;
         fontBase = original.FontCount;
         fillBase = original.FillCount;
         formatBase = original.CellFormatCount;
@@ -71,8 +97,22 @@ internal sealed class StyleRegistry
         styleIndexes[(Style.Default, null)] = 0;
     }
 
+    /// <summary>The workbook's default font, which a run of formatted text takes what the cell's style leaves out from.</summary>
+    public (string Name, double Size) BaseFont => (baseFontName, baseFontSize);
+
     /// <summary>True when styles were added that the file does not have yet.</summary>
-    public bool HasNewEntries => fresh == true || formats.Count > 0 || customFormats.Count > 0 || differentialFormats.Count > 0;
+    public bool HasNewEntries => fresh == true || formats.Count > 0 || customFormats.Count > 0 || differentialFormats.Count > 0 || borders.Count > 0 || styleFormats.Count > 0;
+
+    /// <summary>The heading font Excel's Title style takes without a theme: the light or display cut of the body font.</summary>
+    private static string MajorFor(string baseFont)
+    {
+        return baseFont switch
+        {
+            "Calibri" => "Calibri Light",
+            "Aptos Narrow" or "Aptos" => "Aptos Display",
+            _ => baseFont,
+        };
+    }
 
     /// <summary>
     /// The cellXfs index for a style. <paramref name="defaultFormat"/> is used when the style has
@@ -92,25 +132,73 @@ internal sealed class StyleRegistry
             return existing;
         }
 
-        FontKey font = new(style.Bold, style.Italic, style.Underline, style.FontColor, style.FontSize ?? baseFontSize, style.FontName ?? baseFontName);
+        NamedEntry named = NamedEntry.None;
 
-        if (fontIds.TryGetValue(font, out int fontId) == false)
+        if (style.NamedStyle is NamedStyle namedStyle)
         {
-            fontId = fontBase + fonts.Count;
-            fonts.Add(font);
-            fontIds[font] = fontId;
+            named = Named(namedStyle);
         }
 
-        int fillId = 0;
+        // A named style's font, unless the cell's style changes it; then the two are merged.
+        bool ownFont = style.Bold == true || style.Italic == true || style.Underline == true || style.DoubleUnderline == true || style.Strikethrough == true || style.FontColor is not null || style.FontSize is not null || style.FontName is not null;
+        int fontId = named.FontId;
 
-        if (style.Background is not null && fillIds.TryGetValue(style.Background, out fillId) == false)
+        if (style.NamedStyle is null || ownFont == true)
         {
-            fillId = fillBase + fills.Count;
-            fills.Add(style.Background);
-            fillIds[style.Background] = fillId;
+            Style source = style.NamedStyle?.Style ?? Style.Default;
+            string name = style.FontName ?? source.FontName ?? FontNameOf(style.NamedStyle);
+            fontId = FontId(new FontKey(style.Bold || source.Bold, style.Italic || source.Italic, style.Underline || source.Underline, style.FontColor ?? source.FontColor, style.FontSize ?? source.FontSize ?? baseFontSize, name)
+            {
+                Strike = style.Strikethrough || source.Strikethrough,
+                DoubleUnderline = style.DoubleUnderline || source.DoubleUnderline,
+            });
         }
 
-        CellFormat cellFormat = new(fontId, fillId, GetFormatId(format), style.Horizontal, style.Vertical, style.WrapText, style.Unlocked, style.HideFormula);
+        int fillId = named.FillId;
+
+        if (style.Pattern != CellPattern.Solid)
+        {
+            fillId = FillId(PatternFill(style));
+        }
+        else if (style.Background is not null)
+        {
+            fillId = FillId(style.Background);
+        }
+
+        int borderId = named.BorderId;
+
+        if (style.Border is CellBorder border && border.IsEmpty == false)
+        {
+            borderId = BorderId(BorderXml(border));
+        }
+
+        int formatId = GetFormatId(format);
+
+        if (style.NumberFormat is null && named.FormatId != 0)
+        {
+            formatId = named.FormatId;
+        }
+
+        int rotation = style.TextRotation;
+
+        if (style.VerticalText == true)
+        {
+            rotation = 255;
+        }
+        else if (rotation < 0)
+        {
+            rotation = 90 - rotation;
+        }
+
+        CellFormat cellFormat = new(fontId, fillId, formatId, style.Horizontal, style.Vertical, style.WrapText, style.Unlocked, style.HideFormula)
+        {
+            BorderId = borderId,
+            XfId = named.XfId,
+            Indent = style.Indent,
+            Rotation = rotation,
+            Shrink = style.ShrinkToFit,
+            Checkbox = style.Checkbox,
+        };
 
         if (formatIndexes.TryGetValue(cellFormat, out int index) == false)
         {
@@ -122,6 +210,247 @@ internal sealed class StyleRegistry
         styleIndexes[(style, format)] = index;
 
         return index;
+    }
+
+    /// <summary>The borderId of a border written as XML, added when new.</summary>
+    private int BorderId(string border)
+    {
+        if (borderIds.TryGetValue(border, out int borderId) == false)
+        {
+            borderId = borderBase + borders.Count;
+            borders.Add(border);
+            borderIds[border] = borderId;
+        }
+
+        return borderId;
+    }
+
+    /// <summary>A border as Excel writes it: left, right, top, bottom and diagonal, an automatic colour as indexed 64.</summary>
+    internal static string BorderXml(CellBorder border)
+    {
+        System.Text.StringBuilder xml = new("<border");
+
+        if (border.DiagonalUp == true)
+        {
+            xml.Append(" diagonalUp=\"1\"");
+        }
+
+        if (border.DiagonalDown == true)
+        {
+            xml.Append(" diagonalDown=\"1\"");
+        }
+
+        xml.Append('>');
+
+        foreach ((string side, BorderLine? line) in new[] { ("left", border.Left), ("right", border.Right), ("top", border.Top), ("bottom", border.Bottom), ("diagonal", border.Diagonal) })
+        {
+            if (line is null || line.Style == BorderStyle.None)
+            {
+                xml.Append('<').Append(side).Append("/>");
+
+                continue;
+            }
+
+            xml.Append('<').Append(side).Append(" style=\"").Append(BorderStyleName(line.Style)).Append("\"><color ").Append(ColorAttribute(line.Color)).Append("/></").Append(side).Append('>');
+        }
+
+        return xml.Append("</border>").ToString();
+    }
+
+    /// <summary>A patterned fill as Excel writes it: the pattern's colour in fgColor, the colour behind it in bgColor.</summary>
+    private static string PatternFill(Style style)
+    {
+        return "<fill><patternFill patternType=\"" + PatternName(style.Pattern) + "\"><fgColor " + ColorAttribute(style.PatternColor) + "/><bgColor " + ColorAttribute(style.Background) + "/></patternFill></fill>";
+    }
+
+    /// <summary>A colour's attribute as text: rgb="FF…", theme="N", or indexed="64" for automatic.</summary>
+    private static string ColorAttribute(string? color)
+    {
+        if (color is null)
+        {
+            return "indexed=\"64\"";
+        }
+
+        int theme = ThemeColors.IndexOf(color);
+
+        if (theme >= 0)
+        {
+            return "theme=\"" + Text(theme) + "\"";
+        }
+
+        return "rgb=\"FF" + color[1..] + "\"";
+    }
+
+    internal static string BorderStyleName(BorderStyle style)
+    {
+        return style switch
+        {
+            BorderStyle.Thin => "thin",
+            BorderStyle.Medium => "medium",
+            BorderStyle.Thick => "thick",
+            BorderStyle.DoubleLine => "double",
+            BorderStyle.Hair => "hair",
+            BorderStyle.Dotted => "dotted",
+            BorderStyle.Dashed => "dashed",
+            BorderStyle.MediumDashed => "mediumDashed",
+            BorderStyle.DashDot => "dashDot",
+            BorderStyle.MediumDashDot => "mediumDashDot",
+            BorderStyle.DashDotDot => "dashDotDot",
+            BorderStyle.MediumDashDotDot => "mediumDashDotDot",
+            BorderStyle.SlantDashDot => "slantDashDot",
+            _ => "none",
+        };
+    }
+
+    internal static string PatternName(CellPattern pattern)
+    {
+        return pattern switch
+        {
+            CellPattern.DarkGray => "darkGray",
+            CellPattern.MediumGray => "mediumGray",
+            CellPattern.LightGray => "lightGray",
+            CellPattern.Gray125 => "gray125",
+            CellPattern.Gray0625 => "gray0625",
+            CellPattern.DarkHorizontal => "darkHorizontal",
+            CellPattern.DarkVertical => "darkVertical",
+            CellPattern.DarkDown => "darkDown",
+            CellPattern.DarkUp => "darkUp",
+            CellPattern.DarkGrid => "darkGrid",
+            CellPattern.DarkTrellis => "darkTrellis",
+            CellPattern.LightHorizontal => "lightHorizontal",
+            CellPattern.LightVertical => "lightVertical",
+            CellPattern.LightDown => "lightDown",
+            CellPattern.LightUp => "lightUp",
+            CellPattern.LightGrid => "lightGrid",
+            CellPattern.LightTrellis => "lightTrellis",
+            _ => "solid",
+        };
+    }
+
+    private int FontId(FontKey font)
+    {
+        if (fontIds.TryGetValue(font, out int fontId) == false)
+        {
+            fontId = fontBase + fonts.Count;
+            fonts.Add(font);
+            fontIds[font] = fontId;
+        }
+
+        return fontId;
+    }
+
+    /// <summary>The fillId of a colour, or of a fill written as XML (it starts with &lt;).</summary>
+    private int FillId(string fill)
+    {
+        if (fillIds.TryGetValue(fill, out int fillId) == false)
+        {
+            fillId = fillBase + fills.Count;
+            fills.Add(fill);
+            fillIds[fill] = fillId;
+        }
+
+        return fillId;
+    }
+
+    private string FontNameOf(NamedStyle? style)
+    {
+        if (style is not null && style.UsesMajorFont == true)
+        {
+            return majorFontName;
+        }
+
+        return baseFontName;
+    }
+
+    /// <summary>
+    /// The cellStyleXfs entry of a named style: the file's own when it has one with the same builtinId
+    /// (or name), otherwise a new one with its font, fill, border and number format, and a cellStyle.
+    /// </summary>
+    private NamedEntry Named(NamedStyle style)
+    {
+        if (namedEntries.TryGetValue(style, out NamedEntry existing) == true)
+        {
+            return existing;
+        }
+
+        int index = -1;
+
+        for (int position = 0; position < fileNamedStyles.Count && index < 0; position++)
+        {
+            (string name, int xfId, int builtinId) = fileNamedStyles[position];
+            bool same = (style.IsBuiltIn == true && builtinId == style.BuiltinId) || (style.IsBuiltIn == false && builtinId < 0 && string.Equals(name, style.Name, StringComparison.OrdinalIgnoreCase) == true);
+
+            if (same == true && xfId >= 0 && xfId < fileStyleFormats.Count)
+            {
+                index = xfId;
+            }
+        }
+
+        NamedEntry entry;
+
+        if (index >= 0)
+        {
+            (int formatId, int fontId, int fillId, int borderId) = fileStyleFormats[index];
+            entry = new NamedEntry(index, fontId, fillId, borderId, formatId);
+        }
+        else if (canAddNamed == false)
+        {
+            // A file without the lists a named style goes into gets the style's font and fill only.
+            entry = NamedEntry.None with { FontId = FontId(FontOf(style)), FillId = FillOf(style), FormatId = GetFormatId(style.Style.NumberFormat) };
+        }
+        else
+        {
+            int borderId = 0;
+
+            if (style.BorderXml is string border)
+            {
+                borderId = BorderId(border);
+            }
+            else if (style.Style.Border is CellBorder own && own.IsEmpty == false)
+            {
+                borderId = BorderId(BorderXml(own));
+            }
+
+            int fontId = FontId(FontOf(style));
+            int fillId = FillOf(style);
+            int formatId = GetFormatId(style.Style.NumberFormat);
+            int xfId = styleFormatBase + styleFormats.Count;
+            bool defaultFont = style.Style.Bold == false && style.Style.Italic == false && style.Style.Underline == false && style.Style.FontColor is null && style.Style.FontSize is null && style.Style.FontName is null && style.UsesMajorFont == false;
+            styleFormats.Add(new StyleFormat(formatId, fontId, fillId, borderId, defaultFont));
+            namedStyles.Add((style.Name, xfId, style.BuiltinId));
+            entry = new NamedEntry(xfId, fontId, fillId, borderId, formatId);
+        }
+
+        namedEntries[style] = entry;
+
+        return entry;
+    }
+
+    private FontKey FontOf(NamedStyle style)
+    {
+        Style source = style.Style;
+
+        return new FontKey(source.Bold, source.Italic, source.Underline, source.FontColor, source.FontSize ?? baseFontSize, source.FontName ?? FontNameOf(style)) { Strike = source.Strikethrough, DoubleUnderline = source.DoubleUnderline };
+    }
+
+    private int FillOf(NamedStyle style)
+    {
+        if (style.FillXml is string fill)
+        {
+            return FillId(fill);
+        }
+
+        if (style.Style.Pattern != CellPattern.Solid)
+        {
+            return FillId(PatternFill(style.Style));
+        }
+
+        if (style.Style.Background is string color)
+        {
+            return FillId(color);
+        }
+
+        return 0;
     }
 
     /// <summary>
@@ -183,7 +512,7 @@ internal sealed class StyleRegistry
         await xml.WriteEndElementAsync();
 
         await xml.WriteStartElementAsync(null, "borders", null);
-        await xml.WriteAttributeStringAsync(null, "count", null, "1");
+        await xml.WriteAttributeStringAsync(null, "count", null, Text(1 + borders.Count));
         await xml.WriteStartElementAsync(null, "border", null);
         await xml.WriteElementStringAsync(null, "left", null, string.Empty);
         await xml.WriteElementStringAsync(null, "right", null, string.Empty);
@@ -191,16 +520,18 @@ internal sealed class StyleRegistry
         await xml.WriteElementStringAsync(null, "bottom", null, string.Empty);
         await xml.WriteElementStringAsync(null, "diagonal", null, string.Empty);
         await xml.WriteEndElementAsync();
+        await WriteBordersAsync(xml);
         await xml.WriteEndElementAsync();
 
         await xml.WriteStartElementAsync(null, "cellStyleXfs", null);
-        await xml.WriteAttributeStringAsync(null, "count", null, "1");
+        await xml.WriteAttributeStringAsync(null, "count", null, Text(1 + styleFormats.Count));
         await xml.WriteStartElementAsync(null, "xf", null);
         await xml.WriteAttributeStringAsync(null, "numFmtId", null, "0");
         await xml.WriteAttributeStringAsync(null, "fontId", null, "0");
         await xml.WriteAttributeStringAsync(null, "fillId", null, "0");
         await xml.WriteAttributeStringAsync(null, "borderId", null, "0");
         await xml.WriteEndElementAsync();
+        await WriteStyleFormatsAsync(xml);
         await xml.WriteEndElementAsync();
 
         await xml.WriteStartElementAsync(null, "cellXfs", null);
@@ -209,12 +540,13 @@ internal sealed class StyleRegistry
         await xml.WriteEndElementAsync();
 
         await xml.WriteStartElementAsync(null, "cellStyles", null);
-        await xml.WriteAttributeStringAsync(null, "count", null, "1");
+        await xml.WriteAttributeStringAsync(null, "count", null, Text(1 + namedStyles.Count));
         await xml.WriteStartElementAsync(null, "cellStyle", null);
         await xml.WriteAttributeStringAsync(null, "name", null, "Normal");
         await xml.WriteAttributeStringAsync(null, "xfId", null, "0");
         await xml.WriteAttributeStringAsync(null, "builtinId", null, "0");
         await xml.WriteEndElementAsync();
+        await WriteNamedStylesAsync(xml);
         await xml.WriteEndElementAsync();
         await WriteDifferentialListAsync(xml);
 
@@ -283,6 +615,21 @@ internal sealed class StyleRegistry
 
                     case "cellXfs":
                         await CopyListAsync(original, xml, formats.Count, WriteCellFormatsAsync);
+
+                        break;
+
+                    case "borders":
+                        await CopyListAsync(original, xml, borders.Count, WriteBordersAsync);
+
+                        break;
+
+                    case "cellStyleXfs":
+                        await CopyListAsync(original, xml, styleFormats.Count, WriteStyleFormatsAsync);
+
+                        break;
+
+                    case "cellStyles":
+                        await CopyListAsync(original, xml, namedStyles.Count, WriteNamedStylesAsync);
 
                         break;
 
@@ -409,7 +756,18 @@ internal sealed class StyleRegistry
                 await xml.WriteElementStringAsync(null, "i", null, string.Empty);
             }
 
-            if (font.Underline == true)
+            if (font.Strike == true)
+            {
+                await xml.WriteElementStringAsync(null, "strike", null, string.Empty);
+            }
+
+            if (font.DoubleUnderline == true)
+            {
+                await xml.WriteStartElementAsync(null, "u", null);
+                await xml.WriteAttributeStringAsync(null, "val", null, "double");
+                await xml.WriteEndElementAsync();
+            }
+            else if (font.Underline == true)
             {
                 await xml.WriteElementStringAsync(null, "u", null, string.Empty);
             }
@@ -420,9 +778,7 @@ internal sealed class StyleRegistry
 
             if (font.Color is not null)
             {
-                await xml.WriteStartElementAsync(null, "color", null);
-                await xml.WriteAttributeStringAsync(null, "rgb", null, Argb(font.Color));
-                await xml.WriteEndElementAsync();
+                await ThemeColors.WriteElementAsync(xml, "color", font.Color);
             }
 
             await xml.WriteStartElementAsync(null, "name", null);
@@ -439,12 +795,17 @@ internal sealed class StyleRegistry
     {
         foreach (string color in fills)
         {
+            if (color.StartsWith('<') == true)
+            {
+                await xml.WriteRawAsync(color);
+
+                continue;
+            }
+
             await xml.WriteStartElementAsync(null, "fill", null);
             await xml.WriteStartElementAsync(null, "patternFill", null);
             await xml.WriteAttributeStringAsync(null, "patternType", null, "solid");
-            await xml.WriteStartElementAsync(null, "fgColor", null);
-            await xml.WriteAttributeStringAsync(null, "rgb", null, Argb(color));
-            await xml.WriteEndElementAsync();
+            await ThemeColors.WriteElementAsync(xml, "fgColor", color);
             await xml.WriteStartElementAsync(null, "bgColor", null);
             await xml.WriteAttributeStringAsync(null, "indexed", null, "64");
             await xml.WriteEndElementAsync();
@@ -461,8 +822,8 @@ internal sealed class StyleRegistry
             await xml.WriteAttributeStringAsync(null, "numFmtId", null, Text(format.FormatId));
             await xml.WriteAttributeStringAsync(null, "fontId", null, Text(format.FontId));
             await xml.WriteAttributeStringAsync(null, "fillId", null, Text(format.FillId));
-            await xml.WriteAttributeStringAsync(null, "borderId", null, "0");
-            await xml.WriteAttributeStringAsync(null, "xfId", null, "0");
+            await xml.WriteAttributeStringAsync(null, "borderId", null, Text(format.BorderId));
+            await xml.WriteAttributeStringAsync(null, "xfId", null, Text(format.XfId));
 
             if (format.FormatId != 0)
             {
@@ -479,7 +840,12 @@ internal sealed class StyleRegistry
                 await xml.WriteAttributeStringAsync(null, "applyFill", null, "1");
             }
 
-            bool hasAlignment = format.Horizontal != HorizontalAlignment.General || format.Vertical != VerticalAlignment.Bottom || format.Wrap == true;
+            if (format.BorderId != 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyBorder", null, "1");
+            }
+
+            bool hasAlignment = format.Horizontal != HorizontalAlignment.General || format.Vertical != VerticalAlignment.Bottom || format.Wrap == true || format.Indent > 0 || format.Rotation != 0 || format.Shrink == true;
             bool hasProtection = format.Unlocked == true || format.HideFormula == true;
 
             if (hasProtection == true)
@@ -492,9 +858,14 @@ internal sealed class StyleRegistry
                 await xml.WriteAttributeStringAsync(null, "applyAlignment", null, "1");
                 await xml.WriteStartElementAsync(null, "alignment", null);
 
+                // An indent goes with left alignment when none is given, as Excel writes it.
                 if (format.Horizontal != HorizontalAlignment.General)
                 {
                     await xml.WriteAttributeStringAsync(null, "horizontal", null, HorizontalName(format.Horizontal));
+                }
+                else if (format.Indent > 0)
+                {
+                    await xml.WriteAttributeStringAsync(null, "horizontal", null, "left");
                 }
 
                 if (format.Vertical != VerticalAlignment.Bottom)
@@ -502,9 +873,24 @@ internal sealed class StyleRegistry
                     await xml.WriteAttributeStringAsync(null, "vertical", null, VerticalName(format.Vertical));
                 }
 
+                if (format.Rotation != 0)
+                {
+                    await xml.WriteAttributeStringAsync(null, "textRotation", null, Text(format.Rotation));
+                }
+
                 if (format.Wrap == true)
                 {
                     await xml.WriteAttributeStringAsync(null, "wrapText", null, "1");
+                }
+
+                if (format.Indent > 0)
+                {
+                    await xml.WriteAttributeStringAsync(null, "indent", null, Text(format.Indent));
+                }
+
+                if (format.Shrink == true)
+                {
+                    await xml.WriteAttributeStringAsync(null, "shrinkToFit", null, "1");
                 }
 
                 await xml.WriteEndElementAsync();
@@ -526,6 +912,81 @@ internal sealed class StyleRegistry
                 }
 
                 await xml.WriteEndElementAsync();
+            }
+
+            if (format.Checkbox == true)
+            {
+                await xml.WriteStartElementAsync(null, "extLst", null);
+                await xml.WriteStartElementAsync(null, "ext", null);
+                await xml.WriteAttributeStringAsync(null, "uri", null, FeaturePropertyBags.ExtensionUri);
+                await xml.WriteAttributeStringAsync("xmlns", "xfpb", null, FeaturePropertyBags.Namespace);
+                await xml.WriteStartElementAsync("xfpb", "xfComplement", FeaturePropertyBags.Namespace);
+                await xml.WriteAttributeStringAsync(null, "i", null, Text(CheckboxComplement));
+                await xml.WriteEndElementAsync();
+                await xml.WriteEndElementAsync();
+                await xml.WriteEndElementAsync();
+            }
+
+            await xml.WriteEndElementAsync();
+        }
+    }
+
+    private async Task WriteBordersAsync(XmlWriter xml)
+    {
+        foreach (string border in borders)
+        {
+            await xml.WriteRawAsync(border);
+        }
+    }
+
+    /// <summary>The cellStyleXfs entries of the named styles added, with the apply attributes Excel writes: 0 for what the style leaves alone.</summary>
+    private async Task WriteStyleFormatsAsync(XmlWriter xml)
+    {
+        foreach (StyleFormat format in styleFormats)
+        {
+            await xml.WriteStartElementAsync(null, "xf", null);
+            await xml.WriteAttributeStringAsync(null, "numFmtId", null, Text(format.FormatId));
+            await xml.WriteAttributeStringAsync(null, "fontId", null, Text(format.FontId));
+            await xml.WriteAttributeStringAsync(null, "fillId", null, Text(format.FillId));
+            await xml.WriteAttributeStringAsync(null, "borderId", null, Text(format.BorderId));
+
+            if (format.FormatId == 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyNumberFormat", null, "0");
+            }
+
+            if (format.DefaultFont == true)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyFont", null, "0");
+            }
+
+            if (format.FillId == 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyFill", null, "0");
+            }
+
+            if (format.BorderId == 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "applyBorder", null, "0");
+            }
+
+            await xml.WriteAttributeStringAsync(null, "applyAlignment", null, "0");
+            await xml.WriteAttributeStringAsync(null, "applyProtection", null, "0");
+            await xml.WriteEndElementAsync();
+        }
+    }
+
+    private async Task WriteNamedStylesAsync(XmlWriter xml)
+    {
+        foreach ((string name, int xfId, int builtinId) in namedStyles)
+        {
+            await xml.WriteStartElementAsync(null, "cellStyle", null);
+            await xml.WriteAttributeStringAsync(null, "name", null, name);
+            await xml.WriteAttributeStringAsync(null, "xfId", null, Text(xfId));
+
+            if (builtinId >= 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "builtinId", null, Text(builtinId));
             }
 
             await xml.WriteEndElementAsync();
@@ -576,9 +1037,7 @@ internal sealed class StyleRegistry
 
                 if (style.FontColor is not null)
                 {
-                    await xml.WriteStartElementAsync(null, "color", null);
-                    await xml.WriteAttributeStringAsync(null, "rgb", null, Argb(style.FontColor));
-                    await xml.WriteEndElementAsync();
+                    await ThemeColors.WriteElementAsync(xml, "color", style.FontColor);
                 }
 
                 await xml.WriteEndElementAsync();
@@ -596,9 +1055,7 @@ internal sealed class StyleRegistry
             {
                 await xml.WriteStartElementAsync(null, "fill", null);
                 await xml.WriteStartElementAsync(null, "patternFill", null);
-                await xml.WriteStartElementAsync(null, "bgColor", null);
-                await xml.WriteAttributeStringAsync(null, "rgb", null, Argb(style.Background));
-                await xml.WriteEndElementAsync();
+                await ThemeColors.WriteElementAsync(xml, "bgColor", style.Background);
                 await xml.WriteEndElementAsync();
                 await xml.WriteEndElementAsync();
             }
@@ -629,17 +1086,41 @@ internal sealed class StyleRegistry
         };
     }
 
-    private static string Argb(string color)
-    {
-        return "FF" + color[1..];
-    }
 
     private static string Text(int number)
     {
         return number.ToString(CultureInfo.InvariantCulture);
     }
 
-    private readonly record struct FontKey(bool Bold, bool Italic, bool Underline, string? Color, double Size, string Name);
+    private readonly record struct FontKey(bool Bold, bool Italic, bool Underline, string? Color, double Size, string Name)
+    {
+        public bool Strike { get; init; }
 
-    private readonly record struct CellFormat(int FontId, int FillId, int FormatId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap, bool Unlocked, bool HideFormula);
+        public bool DoubleUnderline { get; init; }
+    }
+
+    private readonly record struct CellFormat(int FontId, int FillId, int FormatId, HorizontalAlignment Horizontal, VerticalAlignment Vertical, bool Wrap, bool Unlocked, bool HideFormula)
+    {
+        public int BorderId { get; init; }
+
+        public int XfId { get; init; }
+
+        public int Indent { get; init; }
+
+        /// <summary>Excel's textRotation: 0 to 90 up, 91 to 180 down, 255 vertical.</summary>
+        public int Rotation { get; init; }
+
+        public bool Shrink { get; init; }
+
+        public bool Checkbox { get; init; }
+    }
+
+    /// <summary>A cellStyleXfs entry of a named style; DefaultFont says the style leaves the font alone (applyFont="0").</summary>
+    private readonly record struct StyleFormat(int FormatId, int FontId, int FillId, int BorderId, bool DefaultFont);
+
+    /// <summary>A named style's cellStyleXfs index and the ids a cell format in it takes.</summary>
+    private readonly record struct NamedEntry(int XfId, int FontId, int FillId, int BorderId, int FormatId)
+    {
+        public static NamedEntry None => new(0, 0, 0, 0, 0);
+    }
 }

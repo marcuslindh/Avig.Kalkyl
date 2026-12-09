@@ -117,6 +117,17 @@ public sealed partial class Worksheet
 
         MoveCells(change);
 
+        // Where a table taken away was follows its cells too, for the file's defined names that refer to it.
+        for (int index = 0; index < Workbook.RemovedTables.Count; index++)
+        {
+            (Worksheet removedSheet, FileTablePart part, TableDefinition removed) = Workbook.RemovedTables[index];
+
+            if (ReferenceEquals(removedSheet, this) == true && FormulaMover.TryMoveRange(removed.Range, change, out CellRange removedRange) == true)
+            {
+                Workbook.RemovedTables[index] = (removedSheet, part, removed with { Range = removedRange });
+            }
+        }
+
         foreach ((string tableName, TableDefinition table) in FileTables())
         {
             FormulaMover.TryMoveRange(table.Range, change, out CellRange moved);

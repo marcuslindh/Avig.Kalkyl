@@ -57,6 +57,104 @@ internal sealed class Recalculator
         }
     }
 
+    /// <summary>
+    /// The ranges a formula cell reads, as Excel's Trace Precedents: with <paramref name="direct"/>
+    /// only its own, otherwise also those of every formula in them, level by level. Empty for a
+    /// cell without a formula. References made at run time (INDIRECT, OFFSET) are not traced.
+    /// </summary>
+    internal static List<RangeReference> TracePrecedents(Workbook book, Worksheet sheet, int row, int column, bool direct)
+    {
+        using (ValueArray.LimitTo(book.Limits.MaxArrayCells))
+        {
+            Recalculator graph = Graph(book);
+            List<RangeReference> found = [];
+
+            if (graph.cells.TryGetValue((sheet, row, column), out FormulaCell? start) == false)
+            {
+                return found;
+            }
+
+            HashSet<FormulaCell> seen = [start];
+            Queue<FormulaCell> pending = new([start]);
+
+            while (pending.Count > 0)
+            {
+                FormulaCell cell = pending.Dequeue();
+
+                foreach (RangeReference range in cell.Ranges)
+                {
+                    if (found.Contains(range) == false)
+                    {
+                        found.Add(range);
+                    }
+
+                    if (direct == true)
+                    {
+                        continue;
+                    }
+
+                    foreach (FormulaCell precedent in graph.FormulaCellsIn(range).Concat(graph.AnchorsSpillingInto(range)))
+                    {
+                        if (seen.Add(precedent) == true)
+                        {
+                            pending.Enqueue(precedent);
+                        }
+                    }
+                }
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>
+    /// The formula cells that read a cell, as Excel's Trace Dependents: with <paramref name="direct"/>
+    /// only those whose own references take it in, otherwise also every formula that reads them, level
+    /// by level. In sheet, row and column order.
+    /// </summary>
+    internal static List<(Worksheet Sheet, int Row, int Column)> TraceDependents(Workbook book, Worksheet sheet, int row, int column, bool direct)
+    {
+        using (ValueArray.LimitTo(book.Limits.MaxArrayCells))
+        {
+            Recalculator graph = Graph(book);
+            HashSet<FormulaCell> seen = [];
+            Queue<FormulaCell> pending = new();
+
+            foreach (FormulaCell cell in graph.cells.Values)
+            {
+                if (cell.Ranges.Any(range => range.Contains(sheet, row, column) == true) == true && seen.Add(cell) == true)
+                {
+                    pending.Enqueue(cell);
+                }
+            }
+
+            while (direct == false && pending.Count > 0)
+            {
+                FormulaCell cell = pending.Dequeue();
+
+                foreach (FormulaCell dependent in cell.Dependents)
+                {
+                    if (seen.Add(dependent) == true)
+                    {
+                        pending.Enqueue(dependent);
+                    }
+                }
+            }
+
+            return [.. seen.OrderBy(cell => cell.Sheet.Index).ThenBy(cell => cell.Row).ThenBy(cell => cell.Column).Select(cell => (cell.Sheet, cell.Row, cell.Column))];
+        }
+    }
+
+    /// <summary>Every formula of the workbook parsed and connected, nothing calculated.</summary>
+    private static Recalculator Graph(Workbook book)
+    {
+        Recalculator graph = new(book, book.Clock.GetLocalNow().DateTime, CancellationToken.None);
+        graph.Collect();
+        graph.Connect();
+
+        return graph;
+    }
+
     private RecalculationReport Run(RecalculationScope scope, CancellationToken cancellationToken)
     {
         Collect();
@@ -101,6 +199,16 @@ internal sealed class Recalculator
             }
         }
 
+        if (book.Iteration is IterativeCalculation iteration)
+        {
+            List<FormulaCell> circle = [.. affected.Where(cell => cell.State != CellState.Done || cell.Circular == true).OrderBy(cell => cell.Sheet.Index).ThenBy(cell => cell.Row).ThenBy(cell => cell.Column)];
+
+            if (circle.Count > 0)
+            {
+                Iterate(circle, iteration, cancellationToken);
+            }
+        }
+
         foreach (FormulaCell cell in affected)
         {
             if (cell.State != CellState.Done)
@@ -112,6 +220,8 @@ internal sealed class Recalculator
 
             if (cell.Circular == true)
             {
+                // A formula that read itself while it was calculated (=A1+1 in A1) is 0 too, as in Excel.
+                cell.Result = Value.FromNumber(0);
                 circular.Add(Describe(cell));
             }
 
@@ -338,9 +448,17 @@ internal sealed class Recalculator
         List<FormulaCell> affected = [];
         Queue<FormulaCell> pending = new();
 
+        // With iterative calculation the circles are calculated in every recalculation, as in Excel.
+        HashSet<FormulaCell> circles = [];
+
+        if (book.Iteration is not null && scope == RecalculationScope.Changed)
+        {
+            circles = InCircles();
+        }
+
         foreach (FormulaCell cell in cells.Values)
         {
-            bool seed = scope == RecalculationScope.All || cell.Volatile == true || book.ChangedCells.Contains((cell.Sheet, cell.Row, cell.Column)) == true;
+            bool seed = scope == RecalculationScope.All || cell.Volatile == true || book.ChangedCells.Contains((cell.Sheet, cell.Row, cell.Column)) == true || circles.Contains(cell) == true;
 
             // A dynamic array is calculated again when a cell in its way changed, and when it could
             // not spill, since the cell that was in the way may have been emptied.
@@ -382,6 +500,38 @@ internal sealed class Recalculator
         }
 
         return affected;
+    }
+
+    /// <summary>The formulas in a circular reference and those that depend on one: what cannot be put in dependency order.</summary>
+    private HashSet<FormulaCell> InCircles()
+    {
+        Dictionary<FormulaCell, int> waiting = [];
+        Queue<FormulaCell> ready = new();
+
+        foreach (FormulaCell cell in cells.Values)
+        {
+            waiting[cell] = cell.Precedents.Count;
+
+            if (cell.Precedents.Count == 0)
+            {
+                ready.Enqueue(cell);
+            }
+        }
+
+        while (ready.Count > 0)
+        {
+            foreach (FormulaCell dependent in ready.Dequeue().Dependents)
+            {
+                waiting[dependent]--;
+
+                if (waiting[dependent] == 0)
+                {
+                    ready.Enqueue(dependent);
+                }
+            }
+        }
+
+        return [.. cells.Values.Where(cell => waiting[cell] > 0 || cell.Circular == true)];
     }
 
     /// <summary>The formulas whose arrays spill into a range: reading a spilled cell depends on its anchor.</summary>
@@ -577,6 +727,14 @@ internal sealed class Recalculator
                 break;
 
             case CellState.InProgress:
+                if (iterating == true)
+                {
+                    // A circle calculated again reads the value its cell had in the round before.
+                    value = cell.Result;
+
+                    break;
+                }
+
                 cell.Circular = true;
                 value = Value.FromNumber(0);
 
@@ -590,6 +748,63 @@ internal sealed class Recalculator
         }
 
         return true;
+    }
+
+    /// <summary>Set while the formulas of circular references are calculated in rounds.</summary>
+    private bool iterating;
+
+    /// <summary>
+    /// Excel's iterative calculation: the formulas in circles, and what depends on them, are calculated
+    /// in rounds in sheet, row and column order, each from the values of the round before (at first
+    /// the values they had), until a round changes no number by MaxChange or more, or MaxIterations
+    /// rounds are done. Excel gives the same: =A1+1 is 100 after one recalculation, 200 after two.
+    /// </summary>
+    private void Iterate(List<FormulaCell> circle, IterativeCalculation iteration, CancellationToken cancellationToken)
+    {
+        iterating = true;
+
+        foreach (FormulaCell cell in circle)
+        {
+            cell.Result = evaluator.FromCellValue(cell.Sheet[cell.Row, cell.Column].Value);
+            cell.State = CellState.Done;
+            cell.Circular = false;
+        }
+
+        for (int round = 0; round < iteration.MaxIterations; round++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            double change = 0;
+
+            foreach (FormulaCell cell in circle)
+            {
+                Value before = cell.Result;
+                Calculate(cell);
+                change = Math.Max(change, Change(before, cell.Result));
+            }
+
+            if (change < iteration.MaxChange)
+            {
+                break;
+            }
+        }
+
+        iterating = false;
+    }
+
+    /// <summary>How much a value changed in a round: the difference of two numbers, otherwise nothing or everything.</summary>
+    private static double Change(Value before, Value after)
+    {
+        if (before.Kind == ValueKind.Number && after.Kind == ValueKind.Number)
+        {
+            return Math.Abs(after.Number - before.Number);
+        }
+
+        if (before.Equals(after) == true)
+        {
+            return 0;
+        }
+
+        return double.PositiveInfinity;
     }
 
     private void Store(FormulaCell cell)

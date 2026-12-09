@@ -299,8 +299,9 @@ public class StructureTests
         Assert.Contains("<formula>$B2&gt;$A2*5</formula>", xml);
         Assert.Contains("sqref=\"E2:E13\"><formula1>$C$2:$C$9</formula1>", xml);
         Assert.Contains("sqref=\"E16\"><formula1>A16</formula1><formula2>B16</formula2>", xml);
-        Assert.Contains("<hyperlink ref=\"H6\" location=\"Data!A13\" display=\"Go\" />", xml);
-        Assert.Contains("<hyperlink ref=\"G2\" location=\"Data!B5\" display=\"Kept\" />", xml);
+        // The link's place moves with its cell, its target stays: Excel never moves the location (checked through COM, 2026-12-08).
+        Assert.Contains("<hyperlink ref=\"H6\" location=\"Data!A12\" display=\"Go\" />", xml);
+        Assert.Contains("<hyperlink ref=\"G2\" location=\"Data!B3\" display=\"Kept\" />", xml);
         Assert.DoesNotContain("Gone", xml);
 
         // The note on C5 (row 4, now row 5) went with its row; its box keeps its size.

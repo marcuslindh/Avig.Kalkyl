@@ -24,6 +24,15 @@ internal enum TokenKind
     End,
 }
 
+/// <summary>Which empty rows and columns a trim reference leaves out.</summary>
+internal enum ReferenceTrim
+{
+    None,
+    Leading,
+    Trailing,
+    All,
+}
+
 /// <summary>The kind of a reference.</summary>
 internal enum ReferenceKind
 {
@@ -49,6 +58,12 @@ internal sealed record ReferenceToken(
     bool LastRowAbsolute,
     bool LastColumnAbsolute)
 {
+    /// <summary>
+    /// The trim of a trim reference (Excel 365): <c>A1:.A100</c> leaves out the empty rows and columns
+    /// at the end, <c>A1.:A100</c> those at the start, <c>A1.:.A100</c> both, as TRIMRANGE does.
+    /// </summary>
+    public ReferenceTrim Trim { get; init; }
+
     public string Format(bool quoteSheet = false)
     {
         StringBuilder builder = new();
@@ -67,27 +82,42 @@ internal sealed record ReferenceToken(
 
             case ReferenceKind.Area:
                 AppendCell(builder, FirstRow, FirstColumn, FirstRowAbsolute, FirstColumnAbsolute);
-                builder.Append(':');
+                AppendColon(builder);
                 AppendCell(builder, LastRow, LastColumn, LastRowAbsolute, LastColumnAbsolute);
 
                 break;
 
             case ReferenceKind.Columns:
                 AppendColumn(builder, FirstColumn, FirstColumnAbsolute);
-                builder.Append(':');
+                AppendColon(builder);
                 AppendColumn(builder, LastColumn, LastColumnAbsolute);
 
                 break;
 
             case ReferenceKind.Rows:
                 AppendRow(builder, FirstRow, FirstRowAbsolute);
-                builder.Append(':');
+                AppendColon(builder);
                 AppendRow(builder, LastRow, LastRowAbsolute);
 
                 break;
         }
 
         return builder.ToString();
+    }
+
+    private void AppendColon(StringBuilder builder)
+    {
+        if (Trim is ReferenceTrim.Leading or ReferenceTrim.All)
+        {
+            builder.Append('.');
+        }
+
+        builder.Append(':');
+
+        if (Trim is ReferenceTrim.Trailing or ReferenceTrim.All)
+        {
+            builder.Append('.');
+        }
     }
 
     private static void AppendCell(StringBuilder builder, int row, int column, bool rowAbsolute, bool columnAbsolute)
@@ -669,11 +699,12 @@ internal static class FormulaLexer
 
         if (TryReadCellPart(formula, position, out int firstRow, out int firstColumn, out bool firstRowAbsolute, out bool firstColumnAbsolute, out int afterFirst) == true)
         {
-            if (afterFirst < formula.Length && formula[afterFirst] == ':'
-                && TryReadCellPart(formula, afterFirst + 1, out int lastRow, out int lastColumn, out bool lastRowAbsolute, out bool lastColumnAbsolute, out int afterLast) == true
+            if (TryReadColon(formula, afterFirst, out int afterColon, out ReferenceTrim trim) == true
+                && TryReadCellPart(formula, afterColon, out int lastRow, out int lastColumn, out bool lastRowAbsolute, out bool lastColumnAbsolute, out int afterLast) == true
                 && lastRow >= 0 && firstRow >= 0)
             {
-                reference = new ReferenceToken(sheet, ReferenceKind.Area, firstRow, firstColumn, firstRowAbsolute, firstColumnAbsolute, lastRow, lastColumn, lastRowAbsolute, lastColumnAbsolute);
+                reference = new ReferenceToken(sheet, ReferenceKind.Area, firstRow, firstColumn, firstRowAbsolute, firstColumnAbsolute, lastRow, lastColumn, lastRowAbsolute, lastColumnAbsolute) { Trim = trim };
+
                 after = afterLast;
 
                 if (IsBoundary(formula, after) == true)
@@ -694,11 +725,12 @@ internal static class FormulaLexer
             }
 
             // Column letters only: must be a column range such as A:C.
-            if (afterFirst < formula.Length && formula[afterFirst] == ':'
-                && TryReadCellPart(formula, afterFirst + 1, out int endRow, out int endColumn, out _, out bool endColumnAbsolute, out int afterEnd) == true
+            if (TryReadColon(formula, afterFirst, out int afterColumnColon, out ReferenceTrim columnTrim) == true
+                && TryReadCellPart(formula, afterColumnColon, out int endRow, out int endColumn, out _, out bool endColumnAbsolute, out int afterEnd) == true
                 && endRow < 0)
             {
-                reference = new ReferenceToken(sheet, ReferenceKind.Columns, -1, firstColumn, false, firstColumnAbsolute, -1, endColumn, false, endColumnAbsolute);
+                reference = new ReferenceToken(sheet, ReferenceKind.Columns, -1, firstColumn, false, firstColumnAbsolute, -1, endColumn, false, endColumnAbsolute) { Trim = columnTrim };
+
                 after = afterEnd;
 
                 return IsBoundary(formula, after);
@@ -708,20 +740,61 @@ internal static class FormulaLexer
         return false;
     }
 
+    /// <summary>The colon of a range at a position, with the dots of a trim reference before or after it: <c>:</c>, <c>.:</c>, <c>:.</c> or <c>.:.</c>.</summary>
+    private static bool TryReadColon(string formula, int position, out int after, out ReferenceTrim trim)
+    {
+        after = position;
+        trim = ReferenceTrim.None;
+        int index = position;
+        bool leading = false;
+
+        if (index + 1 < formula.Length && formula[index] == '.' && formula[index + 1] == ':')
+        {
+            leading = true;
+            index++;
+        }
+
+        if (index >= formula.Length || formula[index] != ':')
+        {
+            return false;
+        }
+
+        index++;
+        bool trailing = index < formula.Length && formula[index] == '.';
+
+        if (trailing == true)
+        {
+            index++;
+        }
+
+        trim = (leading, trailing) switch
+        {
+            (true, true) => ReferenceTrim.All,
+            (true, false) => ReferenceTrim.Leading,
+            (false, true) => ReferenceTrim.Trailing,
+            _ => ReferenceTrim.None,
+        };
+
+        after = index;
+
+        return true;
+    }
+
     private static bool TryReadRowRange(string formula, int position, string? sheet, out ReferenceToken? reference, out int after)
     {
         reference = null;
         after = position;
 
         if (TryReadRowPart(formula, position, out int firstRow, out bool firstAbsolute, out int afterFirst) == false
-            || afterFirst >= formula.Length || formula[afterFirst] != ':'
-            || TryReadRowPart(formula, afterFirst + 1, out int lastRow, out bool lastAbsolute, out int afterLast) == false
+            || TryReadColon(formula, afterFirst, out int afterColon, out ReferenceTrim trim) == false
+            || TryReadRowPart(formula, afterColon, out int lastRow, out bool lastAbsolute, out int afterLast) == false
             || IsBoundary(formula, afterLast) == false)
         {
             return false;
         }
 
-        reference = new ReferenceToken(sheet, ReferenceKind.Rows, firstRow, -1, firstAbsolute, false, lastRow, -1, lastAbsolute, false);
+        reference = new ReferenceToken(sheet, ReferenceKind.Rows, firstRow, -1, firstAbsolute, false, lastRow, -1, lastAbsolute, false) { Trim = trim };
+
         after = afterLast;
 
         return true;

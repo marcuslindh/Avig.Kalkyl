@@ -69,7 +69,18 @@ internal sealed class ActiveContentRemoval
     /// </summary>
     public ActiveContentRemoval WithoutWorkbookRelationships(PackageScan scan, string workbookPath, IReadOnlySet<string> ids)
     {
-        if (ids.Count == 0)
+        return WithoutRelationships(scan, workbookPath, ids.Select(id => (workbookPath, id)));
+    }
+
+    /// <summary>
+    /// The same, with more relationships left out, each of its source part: those of removed sheets
+    /// and of tables taken away. What only they led to goes with them.
+    /// </summary>
+    public ActiveContentRemoval WithoutRelationships(PackageScan scan, string workbookPath, IEnumerable<(string Source, string Id)> relationships)
+    {
+        List<(string Source, string Id)> list = [.. relationships];
+
+        if (list.Count == 0)
         {
             return this;
         }
@@ -81,7 +92,10 @@ internal sealed class ActiveContentRemoval
             removed[source] = new HashSet<string>(sourceIds, StringComparer.Ordinal);
         }
 
-        IdsOf(removed, workbookPath).UnionWith(ids);
+        foreach ((string source, string id) in list)
+        {
+            IdsOf(removed, source).Add(id);
+        }
 
         return new ActiveContentRemoval(removed, removedShapes, Reachable(scan, removed, workbookPath), IsActive, true) { externalCharts = externalCharts };
     }

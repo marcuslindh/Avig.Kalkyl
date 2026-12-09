@@ -35,6 +35,38 @@ internal sealed class CellBudget(long limit)
 
 internal static class DocumentLoader
 {
+    /// <summary>The theme part the workbook points to, read into Workbook.Theme. A broken one is left as it is and read as none.</summary>
+    private static async Task LoadThemeAsync(Workbook book, XlsxReader reader, CancellationToken cancellationToken)
+    {
+        foreach ((string type, string target) in (await XmlParts.ReadRelationshipsAsync(reader.Archive, Ooxml.RelationshipsPath(reader.WorkbookPath), cancellationToken)).Values)
+        {
+            string path = Ooxml.ResolveTarget(reader.WorkbookPath, target);
+
+            if (Ooxml.IsRelationship(type, "theme") == false || XmlParts.TryFindEntry(reader.Archive, path, out ZipArchiveEntry? entry) == false)
+            {
+                continue;
+            }
+
+            try
+            {
+                await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
+                using XmlReader xml = XmlParts.CreateReader(stream);
+                XElement root = await XElement.LoadAsync(xml, LoadOptions.None, cancellationToken);
+                book.LoadTheme(ThemeXml.Read(root), path);
+            }
+            catch (XmlException)
+            {
+                // The part is copied as it is.
+            }
+            catch (ArgumentException)
+            {
+                // A colour or a font name no theme can have: the part is copied as it is.
+            }
+
+            return;
+        }
+    }
+
     public static async Task<Result> LoadAsync(Workbook book, XlsxReader reader, CancellationToken cancellationToken)
     {
         CellBudget budget = new(book.Limits.MaxCells);
@@ -50,6 +82,23 @@ internal static class DocumentLoader
             // A broken metadata part: the dynamic arrays read as older array formulas, and the
             // part is copied as it is, so nothing marks new ones.
             book.HasSheetMetadata = true;
+        }
+
+        if (book.HasSheetMetadata == true)
+        {
+            book.FilePictures = await FileCellPictures.ReadAsync(reader.Archive, reader.WorkbookPath, cancellationToken);
+        }
+
+        await LoadThemeAsync(book, reader, cancellationToken);
+
+        try
+        {
+            (DocumentProperties properties, PropertyParts propertyParts) = await DocumentPropertiesXml.ReadAsync(reader.Archive, cancellationToken);
+            book.LoadProperties(properties, propertyParts);
+        }
+        catch (InvalidDataException exception)
+        {
+            return Result.Invalid(KalkylError.Describe(exception));
         }
 
         foreach (SheetPart part in reader.SheetParts)
@@ -202,6 +251,23 @@ internal static class DocumentLoader
         return worksheet;
     }
 
+    /// <summary>The vm attribute of a cell's XML.</summary>
+    private static bool TryValueMetadata(string raw, out int vm)
+    {
+        vm = 0;
+        int start = raw.IndexOf(" vm=\"", StringComparison.Ordinal);
+        int end = raw.IndexOf('>');
+
+        if (start < 0 || (end >= 0 && start > end))
+        {
+            return false;
+        }
+
+        int close = raw.IndexOf('"', start + 5);
+
+        return close > start + 5 && int.TryParse(raw.AsSpan(start + 5, close - start - 5), NumberStyles.None, CultureInfo.InvariantCulture, out vm) == true;
+    }
+
     private static async Task<Worksheet> LoadSheetAsync(Workbook book, SheetPart part, ZipArchiveEntry entry, XlsxReader reader, CellBudget budget, CancellationToken cancellationToken)
     {
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
@@ -233,12 +299,15 @@ internal static class DocumentLoader
         int frozenRows = 0;
         int frozenColumns = 0;
         bool autoFilter = false;
+        CellRange? filterRange = null;
         bool tabSelected = false;
         SheetView view = SheetView.Default;
         string? tabColor = null;
+        bool summaryBelow = true;
+        (double X, double Y) split = (0, 0);
         List<(int Row, int Column, CellEntry Entry)> cells = [];
         List<(int Row, IReadOnlyList<(string, string, string, string)> Attributes)> rowAttributes = [];
-        CellContext context = new(reader.SharedStrings, reader.Styles, reader.Uses1904Dates, part.Info.Name) { DynamicArrayMetadata = book.DynamicArrayIndexes };
+        CellContext context = new(reader.SharedStrings, reader.Styles, reader.Uses1904Dates, part.Info.Name) { DynamicArrayMetadata = book.DynamicArrayIndexes, RichStrings = reader.RichStrings, Pictures = book.FilePictures?.Pictures ?? [] };
 
         XmlParserContext fragmentContext = new(null, namespaces, null, XmlSpace.None);
         await xml.ReadAsync();
@@ -260,10 +329,14 @@ internal static class DocumentLoader
                     break;
 
                 case "sheetPr":
-                    if (TryReadTabColor((XElement)await XNode.ReadFromAsync(xml, cancellationToken), out string? rgb) == true)
+                    XElement properties = (XElement)await XNode.ReadFromAsync(xml, cancellationToken);
+
+                    if (TryReadTabColor(properties, out string? rgb) == true)
                     {
                         tabColor = rgb;
                     }
+
+                    summaryBelow = properties.Elements().FirstOrDefault(element => element.Name.LocalName == "outlinePr")?.Attribute("summaryBelow")?.Value is not ("0" or "false");
 
                     break;
 
@@ -271,6 +344,7 @@ internal static class DocumentLoader
                     XElement views = (XElement)await XNode.ReadFromAsync(xml, cancellationToken);
                     (frozenRows, frozenColumns, tabSelected) = ReadPanes(views);
                     view = ReadView(views);
+                    split = ReadSplit(views);
 
                     break;
 
@@ -287,6 +361,12 @@ internal static class DocumentLoader
 
                 case "autoFilter":
                     autoFilter = true;
+
+                    if (CellRange.TryParse(xml.GetAttribute("ref")?.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange filtered) == true)
+                    {
+                        filterRange = filtered;
+                    }
+
                     await xml.SkipAsync();
 
                     break;
@@ -306,6 +386,9 @@ internal static class DocumentLoader
         SheetSource source = new(part.Path, part.RelationshipId, part.SheetId, sheetNamespace, columns, frozenRows, frozenColumns, autoFilter, part.Info.Visibility, tabSelected)
         {
             View = view with { TabColor = tabColor },
+            SummaryBelow = summaryBelow,
+            FilterRange = filterRange,
+            Split = split,
         };
 
         Worksheet sheet = new(book, part.Info.Name, part.Info.Index, source);
@@ -430,8 +513,16 @@ internal static class DocumentLoader
                     kept = null;
                 }
 
+                Cell cell = parsed.Cell;
+
+                // A picture the file placed in the cell: the cell shows it, and is written back as it was while unchanged.
+                if (context.Pictures.Count > 0 && cell.Formula is null && TryValueMetadata(raw, out int vm) == true && context.Pictures.TryGetValue(vm, out Picture? picture) == true)
+                {
+                    cell = Cell.FromPicture(picture).WithStyle(cell.Style);
+                }
+
                 budget.Take();
-                cells.Add((rowIndex, parsed.Column, new CellEntry(parsed.Cell, kept, parsed.StyleIndex, true)));
+                cells.Add((rowIndex, parsed.Column, new CellEntry(cell, kept, parsed.StyleIndex, true)));
             }
 
             xml.Read();
@@ -499,6 +590,22 @@ internal static class DocumentLoader
     /// The first view's settings. Values the model cannot hold (a zoom outside 10 to 400, an
     /// active cell that is not an address) are read as the default.
     /// </summary>
+    /// <summary>A split of the window that is not frozen (a pane with no state or state="split"): its distances in twips, 0 and 0 for none.</summary>
+    private static (double X, double Y) ReadSplit(XElement views)
+    {
+        XElement? pane = views.Elements().FirstOrDefault(element => element.Name.LocalName == "sheetView")?.Elements().FirstOrDefault(element => element.Name.LocalName == "pane");
+
+        if (pane is null || ((string?)pane.Attribute("state") ?? "split") != "split")
+        {
+            return (0, 0);
+        }
+
+        double.TryParse((string?)pane.Attribute("xSplit"), NumberStyles.Float, CultureInfo.InvariantCulture, out double across);
+        double.TryParse((string?)pane.Attribute("ySplit"), NumberStyles.Float, CultureInfo.InvariantCulture, out double down);
+
+        return (Math.Max(across, 0), Math.Max(down, 0));
+    }
+
     private static SheetView ReadView(XElement views)
     {
         XElement? element = views.Elements().FirstOrDefault(candidate => candidate.Name.LocalName == "sheetView");

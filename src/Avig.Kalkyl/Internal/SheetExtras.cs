@@ -39,6 +39,40 @@ internal readonly record struct SheetReference(string? Sheet, CellRange Range)
         return new SheetReference(sheet, parsed);
     }
 
+    /// <summary>Parses a reference a file holds (dollar signs allowed), or false.</summary>
+    public static bool TryParse(string text, out SheetReference reference)
+    {
+        reference = default;
+        string? sheet = null;
+        string range = text.Trim();
+        int bang = range.LastIndexOf('!');
+
+        if (bang >= 0)
+        {
+            sheet = range[..bang];
+            range = range[(bang + 1)..];
+
+            if (sheet.Length >= 2 && sheet.StartsWith('\'') == true && sheet.EndsWith('\'') == true)
+            {
+                sheet = sheet[1..^1].Replace("''", "'", StringComparison.Ordinal);
+            }
+
+            if (XlsxWriter.ValidateName(sheet).IsFailure(out _, out ResultStatus _) == true)
+            {
+                return false;
+            }
+        }
+
+        if (CellRange.TryParse(range.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange parsed) == false)
+        {
+            return false;
+        }
+
+        reference = new SheetReference(sheet, parsed);
+
+        return true;
+    }
+
     /// <summary>The reference as a chart stores it: <c>'Sheet'!$B$2:$B$13</c>.</summary>
     public string ToFormula(string ownSheet)
     {
@@ -93,8 +127,116 @@ internal sealed class SheetExtras
     private readonly List<SparklineGroupModel> sparklines = [];
     private readonly List<(CellAddress Cell, Note Note)> notes = [];
     private readonly List<(CellAddress Cell, Comment Comment, Guid Id)> comments = [];
+    private readonly List<(CellRange Range, DataValidation Rule)> validations = [];
 
     public IReadOnlyList<(CellRange Range, ConditionalFormat Format)> ConditionalFormats => conditionalFormats;
+
+    /// <summary>The data validations added to the sheet, in the order they were added.</summary>
+    public IReadOnlyList<(CellRange Range, DataValidation Rule)> Validations => validations;
+
+    /// <summary>Adds a data validation.</summary>
+    public void AddDataValidation(CellRange range, DataValidation rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        rule.Validate();
+
+        if (validations.Count >= DataValidationXml.MaxPerSheet)
+        {
+            throw new InvalidOperationException($"A sheet holds at most {DataValidationXml.MaxPerSheet} data validations in Excel.");
+        }
+
+        validations.Add((range, rule));
+    }
+
+    /// <summary>The pictures, charts and shapes added with this name taken away; how many went.</summary>
+    public int RemoveDrawings(string name)
+    {
+        return drawings.RemoveAll(item => string.Equals(DrawingName(item), name, StringComparison.OrdinalIgnoreCase) == true);
+    }
+
+    /// <summary>The pictures, charts and shapes added with this name drawn over the area; how many moved.</summary>
+    public int MoveDrawings(string name, CellRange area)
+    {
+        int moved = 0;
+
+        for (int index = 0; index < drawings.Count; index++)
+        {
+            if (string.Equals(DrawingName(drawings[index]), name, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                drawings[index] = drawings[index] with { Anchor = DrawingAnchor.Over(area) };
+
+                moved++;
+            }
+        }
+
+        return moved;
+    }
+
+    /// <summary>The name a drawing added here has: the shape's, the group's or the slicer's; empty for a chart or a picture.</summary>
+    public static string DrawingName(DrawingItem item)
+    {
+        return item.Shape?.Name ?? item.Slicer ?? string.Empty;
+    }
+
+    /// <summary>The notes added on cells inside a range taken away; how many went.</summary>
+    public int RemoveNotesIn(CellRange range)
+    {
+        return notes.RemoveAll(note => range.Contains(note.Cell) == true);
+    }
+
+    /// <summary>The comment threads added on cells inside a range taken away; how many went.</summary>
+    public int RemoveCommentsIn(CellRange range)
+    {
+        return comments.RemoveAll(comment => range.Contains(comment.Cell) == true);
+    }
+
+    /// <summary>The links added on cells inside a range taken away; how many went.</summary>
+    public int RemoveHyperlinksIn(CellRange range)
+    {
+        return hyperlinks.RemoveAll(link => range.Contains(link.Cell) == true);
+    }
+
+    /// <summary>The range taken out of the conditional formats added, as Excel's Clear Rules from Selected Cells; a rule left with no cells goes.</summary>
+    public void ClearConditionalFormats(CellRange range)
+    {
+        List<(CellRange Range, ConditionalFormat Format)> kept = [.. conditionalFormats.SelectMany(rule => FormulaMover.Subtract(rule.Range, range).Select(piece => (piece, rule.Format)))];
+        conditionalFormats.Clear();
+        conditionalFormats.AddRange(kept);
+    }
+
+    /// <summary>Replaces a conditional format added, or takes it away when <paramref name="format"/> is null.</summary>
+    public void ReplaceConditionalFormat(int index, CellRange range, ConditionalFormat? format)
+    {
+        if (format is null)
+        {
+            conditionalFormats.RemoveAt(index);
+        }
+        else
+        {
+            conditionalFormats[index] = (range, format);
+        }
+    }
+
+    /// <summary>Replaces a data validation added, or takes it away when <paramref name="rule"/> is null.</summary>
+    public void ReplaceValidation(int index, CellRange range, DataValidation? rule)
+    {
+        if (rule is null)
+        {
+            validations.RemoveAt(index);
+        }
+        else
+        {
+            validations[index] = (range, rule);
+        }
+    }
+
+    /// <summary>The range taken out of the data validations added, as Excel's Clear All on those cells.</summary>
+    public void ClearValidations(CellRange range)
+    {
+        List<(CellRange Range, DataValidation Rule)> kept = [.. validations.SelectMany(rule => FormulaMover.Subtract(rule.Range, range).Select(piece => (piece, rule.Rule)))];
+        validations.Clear();
+        validations.AddRange(kept);
+    }
 
     /// <summary>The notes and links on cells inside a range, moved where the cells went (a sort).</summary>
     public void MoveCellsWithin(CellRange range, Func<CellAddress, CellAddress> move)
@@ -130,6 +272,7 @@ internal sealed class SheetExtras
     public void CopyFrom(SheetExtras other)
     {
         conditionalFormats.AddRange(other.conditionalFormats);
+        validations.AddRange(other.validations);
         drawings.AddRange(other.drawings);
         hyperlinks.AddRange(other.hyperlinks);
         notes.AddRange(other.notes);
@@ -162,6 +305,20 @@ internal sealed class SheetExtras
             }
 
             conditionalFormats[index] = (range, format);
+        }
+
+        for (int index = validations.Count - 1; index >= 0; index--)
+        {
+            (CellRange range, DataValidation rule) = validations[index];
+
+            if (cellsToo == true && FormulaMover.TryMoveRange(range, change, out range) == false)
+            {
+                validations.RemoveAt(index);
+
+                continue;
+            }
+
+            validations[index] = (range, rule.WithFormulas(formula => FormulaMover.Move(formula, ownSheet, change)));
         }
 
         foreach (SparklineGroupModel group in sparklines)
@@ -310,6 +467,11 @@ internal sealed class SheetExtras
             }
         }
 
+        for (int index = 0; index < validations.Count; index++)
+        {
+            validations[index] = (validations[index].Range, validations[index].Rule.WithFormulas(change));
+        }
+
         foreach (SparklineGroupModel group in sparklines)
         {
             for (int index = 0; index < group.Items.Count; index++)
@@ -326,19 +488,56 @@ internal sealed class SheetExtras
     /// </summary>
     public Result AddSparklines(Sparklines group, CellRange location, string ownSheet, Func<string, bool> sheetExists)
     {
+        if (PairSparklines(group, location, ownSheet, sheetExists).IsFailure(out string? error, out ResultStatus status, out List<(string Data, CellAddress Cell)>? items) == true)
+        {
+            return Result.Failure(error, status);
+        }
+
+        foreach (SparklineGroupModel other in sparklines)
+        {
+            foreach ((_, CellAddress cell) in other.Items)
+            {
+                if (location.Contains(cell) == true)
+                {
+                    return Result.Conflict($"Cell {cell} (row {cell.Row}, column {cell.Column}) already has a sparkline.");
+                }
+            }
+        }
+
+        sparklines.Add(new SparklineGroupModel(group, items));
+
+        return Result.Success();
+    }
+
+    /// <summary>Replaces a group of sparklines added, or takes it away when <paramref name="group"/> is null.</summary>
+    public void ReplaceSparklines(int index, SparklineGroupModel? group)
+    {
+        if (group is null)
+        {
+            sparklines.RemoveAt(index);
+        }
+        else
+        {
+            sparklines[index] = group;
+        }
+    }
+
+    /// <summary>The sparkline of each cell of a location, with its row or column of the data, paired as Excel pairs them.</summary>
+    public static Result<List<(string Data, CellAddress Cell)>> PairSparklines(Sparklines group, CellRange location, string ownSheet, Func<string, bool> sheetExists)
+    {
         ArgumentNullException.ThrowIfNull(group);
         SheetReference data = group.Reference;
 
         if (data.Sheet is not null && sheetExists(data.Sheet) == false)
         {
-            return Result.NotFound($"The data {group.Data} of the sparklines is on a sheet '{data.Sheet}' that the workbook does not have.");
+            return Result<List<(string Data, CellAddress Cell)>>.NotFound($"The data {group.Data} of the sparklines is on a sheet '{data.Sheet}' that the workbook does not have.");
         }
 
         int cells = location.RowCount * location.ColumnCount;
 
         if (location.RowCount > 1 && location.ColumnCount > 1)
         {
-            return Result.Invalid($"The sparklines go in one row or one column of cells, not in {location}.");
+            return Result<List<(string Data, CellAddress Cell)>>.Invalid($"The sparklines go in one row or one column of cells, not in {location}.");
         }
 
         CellRange range = data.Range;
@@ -358,18 +557,7 @@ internal sealed class SheetExtras
         }
         else
         {
-            return Result.Invalid($"The data {group.Data} has {range.RowCount} rows and {range.ColumnCount} columns, which do not match the {cells} cells of {location}. Each cell shows one row or one column of the data.");
-        }
-
-        foreach (SparklineGroupModel other in sparklines)
-        {
-            foreach ((_, CellAddress cell) in other.Items)
-            {
-                if (location.Contains(cell) == true)
-                {
-                    return Result.Conflict($"Cell {cell} (row {cell.Row}, column {cell.Column}) already has a sparkline.");
-                }
-            }
+            return Result<List<(string Data, CellAddress Cell)>>.Invalid($"The data {group.Data} has {range.RowCount} rows and {range.ColumnCount} columns, which do not match the {cells} cells of {location}. Each cell shows one row or one column of the data.");
         }
 
         string sheet = FormulaLexer.QuoteSheet(data.Sheet ?? ownSheet) + "!";
@@ -388,9 +576,7 @@ internal sealed class SheetExtras
             items.Add((sheet + part.ToString(), cell));
         }
 
-        sparklines.Add(new SparklineGroupModel(group, items));
-
-        return Result.Success();
+        return Result<List<(string Data, CellAddress Cell)>>.Success(items);
     }
 
     public IReadOnlyList<DrawingItem> Drawings => drawings;

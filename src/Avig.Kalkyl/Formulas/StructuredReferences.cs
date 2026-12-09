@@ -62,6 +62,204 @@ internal static class StructuredReferences
         return Range(table, areas, firstColumn, lastColumn, context);
     }
 
+    /// <summary>
+    /// The formula with every reference to the table written as the cells it stands for, as Excel
+    /// writes them when the table is converted to a range: <c>Data!$B$2:$B$6</c>, with the sheet's
+    /// name and absolute, and a row of the table's own (<c>[@Amount]</c>) as <c>Data!$B2</c>, its row
+    /// relative. A reference to a column or a part the table does not have becomes #REF!. The
+    /// formula is in <paramref name="row"/> and <paramref name="column"/> of <paramref name="sheet"/>.
+    /// </summary>
+    public static string ToRanges(string formula, TableDefinition table, Worksheet sheet, int row, int column)
+    {
+        if (formula.Contains(table.Name, StringComparison.OrdinalIgnoreCase) == false && formula.Contains('[', StringComparison.Ordinal) == false)
+        {
+            return formula;
+        }
+
+        if (FormulaLexer.Tokenize(formula).IsSuccess(out List<Token>? tokens) == false)
+        {
+            return formula;
+        }
+
+        System.Text.StringBuilder result = new(formula);
+        bool changed = false;
+
+        for (int index = tokens.Count - 1; index >= 0; index--)
+        {
+            Token token = tokens[index];
+            string replacement;
+
+            if (token.Kind == TokenKind.Name && string.Equals(token.Text, table.Name, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                replacement = Format(table, Areas.Data, null, null, row);
+            }
+            else if (token.Kind == TokenKind.StructuredReference && TryOwnReference(token.Text, table, sheet, row, column, out string inside) == true)
+            {
+                replacement = "#REF!";
+
+                if (TryParse(inside, out Areas areas, out string? firstColumn, out string? lastColumn) == true)
+                {
+                    replacement = Format(table, areas, firstColumn, lastColumn, row);
+                }
+            }
+            else
+            {
+                continue;
+            }
+
+            result.Remove(token.Start, token.Text.Length).Insert(token.Start, replacement);
+            changed = true;
+        }
+
+        if (changed == false)
+        {
+            return formula;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>The formula with the references to a table by name (<c>Old[Amount]</c>, <c>Old</c> alone) to another table; the same string when it has none.</summary>
+    public static string RenameTable(string formula, string oldName, string newName)
+    {
+        if (formula.Contains(oldName, StringComparison.OrdinalIgnoreCase) == false || FormulaLexer.Tokenize(formula).IsSuccess(out List<Token>? tokens) == false)
+        {
+            return formula;
+        }
+
+        System.Text.StringBuilder result = new(formula);
+        bool changed = false;
+
+        for (int index = tokens.Count - 1; index >= 0; index--)
+        {
+            Token token = tokens[index];
+            bool named = token.Kind == TokenKind.Name && string.Equals(token.Text, oldName, StringComparison.OrdinalIgnoreCase) == true;
+            bool structured = token.Kind == TokenKind.StructuredReference && token.Text.StartsWith(oldName + "[", StringComparison.OrdinalIgnoreCase) == true;
+
+            if (named == true || structured == true)
+            {
+                result.Remove(token.Start, oldName.Length).Insert(token.Start, newName);
+                changed = true;
+            }
+        }
+
+        if (changed == false)
+        {
+            return formula;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>Whether a structured reference is to the table, by its name or, without one, by being inside it; the inside of its outer brackets.</summary>
+    private static bool TryOwnReference(string text, TableDefinition table, Worksheet sheet, int row, int column, out string inside)
+    {
+        inside = string.Empty;
+        int bracket = text.IndexOf('[', StringComparison.Ordinal);
+
+        if (bracket < 0 || text.EndsWith(']') == false)
+        {
+            return false;
+        }
+
+        string name = text[..bracket];
+        bool own = string.Equals(name, table.Name, StringComparison.OrdinalIgnoreCase) == true || (name.Length == 0 && ReferenceEquals(sheet, table.Sheet) == true && table.Range.Contains(new CellAddress(row, column)) == true);
+
+        if (own == true)
+        {
+            inside = text[(bracket + 1)..^1];
+        }
+
+        return own;
+    }
+
+    /// <summary>The cells of the parts and columns of the table in A1 notation, or #REF!.</summary>
+    private static string Format(TableDefinition table, Areas areas, string? firstColumn, string? lastColumn, int row)
+    {
+        if (TryBounds(table, areas, firstColumn, lastColumn, row, out int top, out int left, out int bottom, out int right) == false)
+        {
+            return "#REF!";
+        }
+
+        bool thisRow = areas.HasFlag(Areas.ThisRow);
+        string Cell(int cellRow, int cellColumn)
+        {
+            string rowText = (cellRow + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            if (thisRow == false)
+            {
+                rowText = "$" + rowText;
+            }
+
+            return "$" + CellAddress.ColumnName(cellColumn) + rowText;
+        }
+
+        string cells = Cell(top, left);
+
+        if (top != bottom || left != right)
+        {
+            cells += ":" + Cell(bottom, right);
+        }
+
+        return FormulaLexer.QuoteSheet(table.Sheet.Name) + "!" + cells;
+    }
+
+    /// <summary>The rows and columns of the parts and columns of a table; false when it has no such part or column.</summary>
+    private static bool TryBounds(TableDefinition table, Areas areas, string? firstColumn, string? lastColumn, int row, out int top, out int first, out int bottom, out int last)
+    {
+        if (areas == Areas.None)
+        {
+            areas = Areas.Data;
+        }
+
+        first = table.Range.First.Column;
+        last = table.Range.Last.Column;
+        top = int.MaxValue;
+        bottom = int.MinValue;
+
+        if (firstColumn is not null)
+        {
+            int start = IndexOf(table, firstColumn);
+            int end = IndexOf(table, lastColumn!);
+
+            if (start < 0 || end < 0)
+            {
+                return false;
+            }
+
+            first = table.Range.First.Column + Math.Min(start, end);
+            last = table.Range.First.Column + Math.Max(start, end);
+        }
+
+        if (areas.HasFlag(Areas.ThisRow) == true)
+        {
+            top = row;
+            bottom = row;
+
+            return row >= table.FirstDataRow && row <= table.LastDataRow;
+        }
+
+        if (areas.HasFlag(Areas.Headers) == true && table.HeaderRows > 0)
+        {
+            top = Math.Min(top, table.Range.First.Row);
+            bottom = Math.Max(bottom, table.Range.First.Row);
+        }
+
+        if (areas.HasFlag(Areas.Data) == true && table.LastDataRow >= table.FirstDataRow)
+        {
+            top = Math.Min(top, table.FirstDataRow);
+            bottom = Math.Max(bottom, table.LastDataRow);
+        }
+
+        if (areas.HasFlag(Areas.Totals) == true && table.TotalsRows > 0)
+        {
+            top = Math.Min(top, table.Range.Last.Row);
+            bottom = Math.Max(bottom, table.Range.Last.Row);
+        }
+
+        return top <= bottom;
+    }
+
     /// <summary>A table name written alone: its data, every column.</summary>
     public static Value Whole(TableDefinition table)
     {

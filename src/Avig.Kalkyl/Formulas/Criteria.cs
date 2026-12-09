@@ -175,8 +175,8 @@ internal sealed class Criteria
         return false;
     }
 
-    /// <summary>Excel's wildcards as a regular expression, without anchors.</summary>
-    public static string WildcardToRegex(string text)
+    /// <summary>Excel's wildcards as a regular expression, without anchors; lazy makes each * but a last one match as little as it can, as Excel's Replace does.</summary>
+    public static string WildcardToRegex(string text, bool lazy = false)
     {
         StringBuilder builder = new();
 
@@ -195,6 +195,11 @@ internal sealed class Criteria
             if (current == '*')
             {
                 builder.Append(".*");
+
+                if (lazy == true && index < text.Length - 1)
+                {
+                    builder.Append('?');
+                }
             }
             else if (current == '?')
             {

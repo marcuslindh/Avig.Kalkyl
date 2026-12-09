@@ -58,6 +58,7 @@ public class ErrorArgumentTests
         "=VSTACK({1,2},{3,4})",
         "=WRAPCOLS({1,2,3},2,0)",
         "=WRAPROWS({1,2,3},2,0)",
+        "=PERCENTOF(1,2)",
         "=BETA.INV(0.685470581,8,10,1,3)",
         "=BETADIST(2,8,10,1,3)",
         "=BETAINV(0.685470581,8,10,1,3)",
@@ -396,10 +397,11 @@ public class ErrorArgumentTests
     [
         "AVERAGEIF", "AVERAGEIFS", "COLUMN", "COUNTBLANK", "COUNTIF", "COUNTIFS", "MAXIFS", "MINIFS", "OFFSET", "SUBTOTAL", "SUMIF", "SUMIFS",
         "AREAS", "FORMULATEXT", "ISFORMULA", "NA", "GETPIVOTDATA",
-        "LAMBDA", "ANCHORARRAY",
+        "LAMBDA", "ANCHORARRAY", "TRIMRANGE", "IMAGE",
         "DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP",
     ];
 
+    // TRIMRANGE is #REF! on the empty sheet these calls run on and IMAGE is always #VALUE! here (ModernFunctionsTests has both).
     /// <summary>
     /// Where Excel does not return the error: the IS functions, IFERROR, IFNA, ERROR.TYPE, TYPE and the counts take errors as
     /// values; IF, IFS, CHOOSE, SWITCH and XLOOKUP's if_not_found only evaluate the argument that is used; VALUETOTEXT shows it.

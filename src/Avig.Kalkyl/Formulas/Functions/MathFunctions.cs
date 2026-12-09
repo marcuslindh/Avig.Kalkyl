@@ -965,8 +965,8 @@ internal static class MathFunctions
 
     /// <summary>
     /// SUBTOTAL(function, ref1, …): 1–11 and 101–111 (AVERAGE, COUNT, COUNTA, MAX, MIN, PRODUCT,
-    /// STDEV, STDEVP, SUM, VAR, VARP). Cells holding SUBTOTAL or AGGREGATE are skipped. Hidden rows
-    /// are not tracked, so the 1xx forms behave as 1–11.
+    /// STDEV, STDEVP, SUM, VAR, VARP). Cells holding SUBTOTAL or AGGREGATE are skipped. 1–11 leave out the rows
+    /// a filter hid and 101–111 every hidden row, as in Excel; hidden columns count.
     /// </summary>
     private static Value Subtotal(FunctionCall call)
     {
@@ -974,6 +974,8 @@ internal static class MathFunctions
         {
             return error;
         }
+
+        bool allHidden = function > 100;
 
         if (function > 100)
         {
@@ -985,7 +987,7 @@ internal static class MathFunctions
             return Value.ValueError;
         }
 
-        if (TryCollectItems(call, 1, call.Count, true, out List<Value> items, out error) == false)
+        if (TryCollectItems(call, 1, call.Count, true, out List<Value> items, out error, (sheet, row) => (allHidden && sheet.IsRowHidden(row)) || (allHidden == false && sheet.IsRowFiltered(row))) == false)
         {
             return error;
         }
@@ -996,8 +998,8 @@ internal static class MathFunctions
     /// <summary>
     /// AGGREGATE(function, options, ref1, …) for functions 1–13, which take only references, and
     /// AGGREGATE(14–19, options, array, k) for LARGE, SMALL, PERCENTILE.INC, QUARTILE.INC, PERCENTILE.EXC
-    /// and QUARTILE.EXC. Options 0–3 skip nested SUBTOTAL/AGGREGATE cells; 2, 3, 6 and 7 ignore errors.
-    /// Hidden rows are not tracked.
+    /// and QUARTILE.EXC. Options 0–3 skip nested SUBTOTAL/AGGREGATE cells; 2, 3, 6 and 7 ignore errors;
+    /// 1, 3, 5 and 7 leave out hidden rows.
     /// </summary>
     private static Value Aggregate(FunctionCall call)
     {
@@ -1052,7 +1054,9 @@ internal static class MathFunctions
             }
         }
 
-        if (TryCollectItems(call, 2, last, skipNested, out List<Value> items, out error) == false)
+        bool skipHidden = options % 2 == 1;
+
+        if (TryCollectItems(call, 2, last, skipNested, out List<Value> items, out error, (sheet, row) => skipHidden && sheet.IsRowHidden(row)) == false)
         {
             return error;
         }
@@ -1061,7 +1065,7 @@ internal static class MathFunctions
     }
 
     /// <summary>The values of arguments first to last (exclusive), cell by cell; optionally without cells that hold SUBTOTAL or AGGREGATE.</summary>
-    private static bool TryCollectItems(FunctionCall call, int first, int last, bool skipNested, out List<Value> items, out Value error)
+    private static bool TryCollectItems(FunctionCall call, int first, int last, bool skipNested, out List<Value> items, out Value error, Func<Worksheet, int, bool> skipRow)
     {
         items = [];
         error = Value.Blank;
@@ -1093,6 +1097,11 @@ internal static class MathFunctions
 
             for (int row = range.FirstRow; row <= range.UsedLastRow; row++)
             {
+                if (skipRow(range.Sheet, row) == true)
+                {
+                    continue;
+                }
+
                 for (int column = range.FirstColumn; column <= range.UsedLastColumn; column++)
                 {
                     if (skipNested == true && IsNestedSubtotal(range.Sheet[row, column].Formula) == true)

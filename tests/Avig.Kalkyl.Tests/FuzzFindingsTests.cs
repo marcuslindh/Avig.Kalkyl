@@ -604,4 +604,30 @@ public class FuzzFindingsTests
 
         Assert.True(book.Evaluate(formula, sheet).IsSuccess(out _));
     }
+
+    /// <summary>
+    /// Found by formula (smoke run, 2026-12-05): NETWORKDAYS over DATEDIF of a whole-sheet range takes
+    /// seconds. It is time the caller limits with the token, and the evaluation must stop at it.
+    /// </summary>
+    [Fact]
+    public void A_formula_over_whole_sheet_ranges_stops_at_its_token()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? sheet));
+        sheet["A1"] = 1;
+        const string formula = "CONCAT(NETWORKDAYS(DATEDIF(A1:XFD1048572,\">=2\",#REF!),CUMIPMT(\"x\"\"y\",2958466),+Data!B2:C8),A1:XFD1048576,)";
+        using CancellationTokenSource time = new(TimeSpan.FromMilliseconds(300));
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            book.Evaluate(formula, sheet, time.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped by the token, as it should.
+        }
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"The evaluation went on {watch.Elapsed} past its token.");
+    }
 }

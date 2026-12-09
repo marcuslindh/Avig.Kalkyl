@@ -48,7 +48,7 @@ public sealed class ChartSeries
 
         if (color is not null)
         {
-            Color = new Style { Background = color }.Background;
+            Color = Style.NormalizeHexColor(color, nameof(color));
         }
 
         if (name is not null)

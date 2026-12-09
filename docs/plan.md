@@ -28,7 +28,8 @@ Alla fem milstolparna ska vara klara innan 1.0.0 släpps (beslut 2026-11-23, se 
 333 funktioner från början (345 sedan databasfunktionerna lades till 2026-11-24): matematik och trigonometri (79), statistik och fördelningar (106), text (31), information (16), logik (11), datum och tid (25), uppslag och referens (19), finans (27) och teknik (23). Byggt av fem parallella agenter i var sin worktree, en per kategorigrupp, och sammanslaget utan konflikter. 1 490 tester. Kända avvikelser som agenterna själva redovisade:
 
 - AREAS ger alltid 1 och INDEX tar bara område 1, eftersom motorn saknar referenser med flera områden.
-- SUBTOTAL 101–111 beter sig som 1–11, eftersom dolda rader inte följs.
+- SUBTOTAL 1–11 hoppar över rader som ett filter dolt (modellens filter, eller dolda rader i filens autoFilter eller
+  en tabell) och 101–111 alla dolda rader; AGGREGATE med udda alternativ hoppar över dolda rader.
 - TEXT stöder inte bråkformat (# ?/?) eller villkorsavsnitt ([>100]).
 - DOLLAR visar negativa belopp inom parentes, som i Microsofts exempel.
 
@@ -51,6 +52,47 @@ Kvarstående avvikelser:
 - **Formler som Excel vägrar:** motorn räknar ut formler som Excel inte låter en skriva in, som RANK med en matris och IFS med ett udda antal argument.
 
 TEXT, DOLLAR och FIXED gick inte att jämföra, eftersom Excel på maskinen är svenskt och formatkoderna där är lokala.
+
+2026-12-09: filens gnistlinjer läses, ändras och tas bort (`SparklineGroups`, `SetSparklines`, `RemoveSparklines`;
+en ändring av filens grupp skriver bara det som skiljer, så att temafärger och datumaxel står kvar), och fönstret
+delas (`SplitPanes`, `SplitRows`, `SplitColumns`; avståndet i twips räknas från radhöjder och kolumnbredder med
+rubrikernas 300 och 390 twips, som Excel skrev det). Facit är Excel 365 via COM. Exempelsamlingen
+`samples/Avig.Kalkyl.Features` har ett körbart exempel per funktion (55 stycken) med en README som programmet skriver
+(text, koden, utskriften och Excels bild av resultatet); `FeatureSampleTests` kör dem, kräver att README:n stämmer
+och schemavaliderar varje fil de sparar.
+Dokumentegenskaperna (`Workbook.Properties`, `XlsxWriter.Properties`, `XlsxReader.GetPropertiesAsync`: titel,
+författare, företag, datum och anpassade egenskaper) läses ur docProps/core.xml, app.xml och custom.xml och skrivs
+fält för fält, så att bladlistan i app.xml och anpassade egenskaper av andra slag står kvar; en ny bok får delarna
+bara när något är satt. Facit är Excel 365 via COM (heltal som `vt:i4`, datum som lokal tid i UTC); exempel 55.
+2026-12-08, senare: en arbetsbok med allt, byggd av Excel via COM, läses av Kalkyl utan skillnad mot Excels
+egen bild av den (1630 kontroller, också efter omräkning), sparas oförändrad till samma bild och tar samma ändringar
+som Excel. Det visade tre fel som är rättade: SUBTOTAL och AGGREGATE hoppar över dolda rader som Excel, länkar till
+celler behåller sitt mål när rader infogas (Excel flyttar aldrig location), och filens bladskydd syns i `IsProtected`.
+2026-12-08: spåra formler (`Precedents`, `Dependents`, också över blad), formler till värden (`ConvertToValues`),
+autofyll (`AutoFill`, Excels serier och löpningar, listorna på `Workbook.Culture`s språk), delsummor (`Subtotal`,
+`RemoveSubtotals`, `SummaryRowsBelow`), målsökning (`GoalSeekAsync`), iterativ beräkning (`Workbook.Iteration`,
+calcPr), TRIMRANGE, trimreferenser (`A1:.A9`, `_xlfn._TRO_…` i filen), PERCENTOF och IMAGE, filens villkorsstyrda
+formatering och verifiering ändrade där de är, filens pivottabeller lästa och ersatta (`ReadPivotTable`,
+`ReplacePivotTable`), kombinationsdiagram, typbyten mellan familjer och i 3D, filens bilder i celler i modellen och
+nya bredvid dem, och HTML-export (`ToHtml`, `SaveAsHtmlAsync`). Facit Excel 365 via COM för allt utom HTML.
+2026-12-07: hitta och ersätt (`FindAll`, `Find`, `Replace` på blad och arbetsbok, med Excels jokertecken och
+alternativ; facit Excel via COM), kryssrutor i celler (`Style.Checkbox`, Excel 365:s featurePropertyBag-del, i
+båda skrivarna och läsarna och i en öppnad fils egen del), typade listor i dokumentmodellen (`Write`, `WriteTable`,
+`Append`, `Read`, `ReadTable`) och filens diagram lästa och ändrade där de är (`ReadChart`, `SetChartTitle`,
+`SetChartSeries`, `RemoveChartSeries`, `SetChartType`), med samma `SERIES`-formler som när Excel gör ändringarna.
+2026-12-05, senare: kantlinjer och mer cellformat (genomstruket, dubbel understrykning, indrag, rotation, krymp,
+mönsterfyllning), definierade namn i API:t, listor och borttagning av anteckningar, kommentarer, länkar, regler och
+verifiering (också filens), filens bilder och diagram listade, flyttade och borttagna, formaterad text i den
+strömmande läsaren och bilder i celler (Excel 365:s Placera i cell) i båda skrivarna. Avig.OpenXml 0.4.0 släppt med
+krypteringen.
+2026-12-05: dataverifiering (`AddDataValidation` i båda skrivarna, som Excel skriver den), formaterad text i celler
+(`RichText`, `Cell.RichText`; filens formatering läses in och följer med när cellen flyttas, sorteras eller kopieras),
+tabeller som ändras (`ResizeTable`, `AddTableRow`, `RemoveTable`, också filens egna), namngivna format och tema
+(`NamedStyle` med Excels egna mallar, `Workbook.Theme`, temafärger i `Style`), kopiering av blad med filens bilder,
+diagram, former, tabeller och länkar, sortering som flyttar filens anteckningar, trådar och länkar, delade strängar i
+nya filer, och krypteringen flyttad till Avig.OpenXml 0.4.0 (`Avig.OpenXml.Encryption`), med läsning av Excel 2007:s
+Standard-kryptering och lösenord i `XlsxWriter`. Facit för allt är Excel 365 via COM; för Standard-krypteringen en fil
+ur msoffcrypto-tool. Excel visade att `defaultThemeVersion` gör att det ändrade temat i en fil inte syns.
 
 2026-12-04, senare: automatisk kolumnbredd (`AutoFitColumns`, `SheetWriter.FitWidth`; teckenbredder ur typsnitten via
 `tools/Avig.Kalkyl.FontGen`, modellen anpassad mot Excels AutoFit för 66 texter, högst ~5 px för smal), sammanslagna
@@ -129,17 +171,34 @@ utan reparation).
   STDEV …, CONCAT, TEXTJOIN, AND, OR, och VSTACK och HSTACK, som staplar bladen). R1C1 i INDIRECT
   stöds (en relativ del som går utanför bladet kommer in från andra sidan, som i Excel);
   externa arbetsböcker stöds inte. Strukturerade referenser fungerar mot tabellerna i en öppnad
-  fil och mot dem som lagts till med `AddTable`; en tabell växer inte med nya rader och kan inte
-  ändras i storlek eller tas bort via API:et.
+  fil och mot dem som lagts till med `AddTable`. `AddTableRow` trycker inte ner celler under
+  tabellen (raden under måste vara tom), och en tabell som en fråga fyller ändras inte.
 - Ett blad som döps om eller tas bort följs av formler, definierade namn, diagramserier,
   pivotcacher och formlerna i villkorsstyrd formatering och dataverifiering (också x14), men
   inte av länkar till celler (`location`): Excel ändrar dem inte heller (kontrollerat via COM
   2026-12-03). Ett borttaget blad blir `#REF!` i stället för Excels `#REF!$A$1`.
 - Ändrar man rubrikcellerna i en Excel-tabell blir tabelldefinitionen inaktuell.
-- Skrivaren använder inline-strängar; Excel gör om dem till delade strängar när filen sparas.
-- Kryptering finns bara i dokumentmodellen (paketet måste finnas helt i minnet), och bara Agile Encryption med
-  lösenord: Standard-krypteringen från Excel 2007 och certifikat vägras. Den ligger i Kalkyl (`CompoundFile`,
-  `AgileEncryption`) men hör hemma i Avig.OpenXml, där Avig.Ord kan använda den; flyttas när Avig.OpenXml släpps nästa gång.
+- En öppnad fil som sparas behåller sina delade strängar; text som skrivs i den hamnar i cellerna (inline).
+- Kryptering arbetar på hela paketet, så `XlsxWriter` med lösenord håller filen i minnet. RC4 och certifikat vägras.
+  Krypteringen ligger i Avig.OpenXml 0.4.0.
+- Hitta och ersätt söker i formler på filens engelska form (`SUM`, komma), inte på Excels språk; en konstant som
+  ersätts blir aldrig en formel, och en ersättning som gör en formel ogiltig görs inte alls (`Invalid`).
+- Seriernas egna färger blir Excels när staplar blir linjer eller ytor. Diagram som lagts till i Kalkyl ändras inte
+  med `SetChartType` och de andra, eftersom de saknar namn: bygg om `Chart` i stället.
+- Bilder i celler läggs till bredvid filens egna och dess dynamiska matriser, men inte i en fil med andra rich values
+  (datatyper); då skrivs metadatadelen och rich data-delarna om, och filens gamla bildfiler blir kvar oanvända.
+- Diagramtyp byts mellan stapel/liggande stapel/linje/yta och cirkel/ring, också i kombinationsdiagram (alla serier
+  får typen) och inom 3D; inte till eller från punkt-, radar-, yt- och aktiediagram. En serie får egen typ bara som
+  stapel, linje eller yta i ett 2D-diagram. `SetConditionalFormatRange` ändrar också de regler som delar cellerna i
+  filen (ett conditionalFormatting med flera regler).
+- `ReplacePivotTable` ritar om tabellen från modellen: filens egna formatering av den (talformat, dolda poster,
+  sortering, beräknade fält) följer inte med, och en fil med utsnitt vägras. Funktionerna är summa, antal, medel,
+  min och max.
+- Autofyll följer svenska Excels listor och vägar: kvartal (`Q1`) räknar vidare till Q5 i stället för att gå runt,
+  som engelska Excel gör. Spårning ser inte referenser som görs när formeln körs (INDIRECT, OFFSET), som i Excel.
+  IMAGE hämtar ingen bild och ger `#VALUE!`, som cellen har i Excels fil.
+- Namngivna format: cellens egna typsnittsegenskaper ersätter mallens typsnitt (sammanslagna), och Excels egna mallar
+  i en ny bok utan tema visas i Excels standardtema.
 - `AutoFitColumns` mäter med typsnittens linjära bredder, inte med Excels hintade GDI-bredder, och kan bli några
   pixlar bredare än Excels egen; andra typsnitt än Calibri, Arial, Times New Roman och Verdana mäts som Calibri.
 

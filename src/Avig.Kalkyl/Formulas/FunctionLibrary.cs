@@ -64,6 +64,7 @@ internal static class FunctionLibrary
         ArrayFunctions.Register(table);
         RegexFunctions.Register(table);
         GroupFunctions.Register(table);
+        ModernFunctions.Register(table);
 
         return table.Functions;
     }

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.IO.Compression;
+using Avig.OpenXml.Encryption;
 using System.Text;
 using System.Xml;
 using Avig.Kalkyl.Internal;
@@ -43,17 +44,25 @@ public sealed class XlsxWriter : IAsyncDisposable
 
     private static readonly SearchValues<char> ForbiddenNameCharacters = SearchValues.Create(":\\/?*[]");
 
+    private const string SharedStringsRelationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
+
     private readonly Stream stream;
     private readonly bool leaveOpen;
     private readonly ZipArchive archive;
     private readonly StyleRegistry styles = new();
+    private readonly SharedStringTable strings = new();
+    private readonly CellPictureTable cellPictures = new();
+    private List<(string Path, string ContentType, string Relationship)> richParts = [];
     private readonly List<SheetWriter> sheets = [];
     private readonly DrawingPackage drawings;
     private bool completed;
     private readonly SortedSet<string> authors = new(StringComparer.Ordinal);
 
-    private XlsxWriter(Stream stream, bool leaveOpen, ZipArchive archive)
+    private IReadOnlyList<PropertyWrite> propertyWrites = [];
+
+    private XlsxWriter(Stream stream, bool leaveOpen, ZipArchive archive, DeferredStream deferred)
     {
+        this.deferred = deferred;
         this.stream = stream;
         this.leaveOpen = leaveOpen;
         this.archive = archive;
@@ -63,8 +72,63 @@ public sealed class XlsxWriter : IAsyncDisposable
     /// <summary>The sheets added so far, in order.</summary>
     public IReadOnlyList<SheetWriter> Sheets => sheets;
 
+    /// <summary>
+    /// The workbook's properties: title, author, company, dates and custom properties, as File, Info shows them.
+    /// Can be set until <see cref="CompleteAsync"/>; empty properties are not written.
+    /// </summary>
+    public DocumentProperties Properties { get; } = new();
+
     /// <summary>Protects the workbook's structure, as Review, Protect Workbook does; null for none. Can be set until <see cref="CompleteAsync"/>.</summary>
     public WorkbookProtection? Protection { get; set; }
+
+    /// <summary>
+    /// Whether text goes into the shared strings, as Excel writes it: each text once, so a column of
+    /// repeated values makes a smaller file. True by default. The table is kept in memory until the
+    /// file is finished, up to a million texts or 50 million characters; text after that goes into
+    /// the cells. False puts all text into the cells (inline strings). Set it before the first sheet.
+    /// </summary>
+    public bool SharedStrings
+    {
+        get => sharedStrings;
+        set
+        {
+            if (sheets.Count > 0)
+            {
+                throw new InvalidOperationException("SharedStrings is set before the first sheet is added.");
+            }
+
+            sharedStrings = value;
+        }
+    }
+
+    private bool sharedStrings = true;
+
+    private readonly DeferredStream deferred;
+    private string? password;
+
+    /// <summary>
+    /// The password the file is encrypted with, as Excel 365 encrypts it (AES-256, SHA-512); null for
+    /// none. Excel asks for it when the file is opened. The package is then kept in memory until
+    /// <see cref="CompleteAsync"/>, which encrypts it as a whole. Set it before the first sheet.
+    /// </summary>
+    public string? Password
+    {
+        get => password;
+        set
+        {
+            if (sheets.Count > 0)
+            {
+                throw new InvalidOperationException("Password is set before the first sheet is added.");
+            }
+
+            if (value is not null && (value.Length == 0 || value.Length > 255))
+            {
+                throw new ArgumentException("A password holds 1 to 255 characters.", nameof(value));
+            }
+
+            password = value;
+        }
+    }
 
     /// <summary>Creates a file, replacing one that already exists.</summary>
     /// <param name="path">Where to write the file.</param>
@@ -112,9 +176,10 @@ public sealed class XlsxWriter : IAsyncDisposable
             throw new ArgumentException("The stream is not writable.", nameof(output));
         }
 
-        ZipArchive archive = await ZipArchive.CreateAsync(output, ZipArchiveMode.Create, true, null, cancellationToken);
+        DeferredStream deferred = new(output);
+        ZipArchive archive = await ZipArchive.CreateAsync(deferred, ZipArchiveMode.Create, true, null, cancellationToken);
 
-        return new XlsxWriter(output, leaveOpen, archive);
+        return new XlsxWriter(output, leaveOpen, archive, deferred);
     }
 
     /// <summary>Adds a sheet and finishes the one before it.</summary>
@@ -170,13 +235,47 @@ public sealed class XlsxWriter : IAsyncDisposable
             drawings.Overrides.Add(("/xl/persons/person.xml", ThreadedCommentsXml.PersonContentType));
         }
 
+        // The pictures in cells first: the workbook's relationships name their parts.
+        if (cellPictures.Count > 0)
+        {
+            await WritePartAsync("xl/metadata.xml", xml => DynamicArrayMetadata.WriteAsync(xml, false, cellPictures.Count), cancellationToken);
+            richParts = await cellPictures.WriteAsync((path, write) => WritePartAsync(path, write, cancellationToken), (path, content) => drawings.WriteTextAsync(path, content, cancellationToken), picture => drawings.WriteImageAsync(picture, cancellationToken), "xl/");
+        }
+
+        // Checkboxes in cells point at entry 0 of the feature property bags.
+        if (styles.UsesCheckbox == true)
+        {
+            await drawings.WriteTextAsync("xl/" + FeaturePropertyBags.DefaultTarget, FeaturePropertyBags.NewPart, cancellationToken);
+        }
+
         await WritePartAsync("xl/workbook.xml", WriteWorkbookAsync, cancellationToken);
         await WritePartAsync("xl/_rels/workbook.xml.rels", WriteWorkbookRelationshipsAsync, cancellationToken);
         await WritePartAsync("xl/styles.xml", styles.WriteAsync, cancellationToken);
+
+        if (strings.HasStrings == true)
+        {
+            await WritePartAsync("xl/sharedStrings.xml", strings.WriteAsync, cancellationToken);
+        }
+
+        propertyWrites = DocumentPropertiesXml.Plan(Properties, new DocumentProperties(), PropertyParts.None, path => false);
+
+        foreach (PropertyWrite write in propertyWrites)
+        {
+            await WritePartAsync(write.Path, xml => DocumentPropertiesXml.WriteAsync(xml, write.Root, cancellationToken), cancellationToken);
+            drawings.Overrides.Add(("/" + write.Path, write.ContentType));
+        }
+
         await WritePartAsync("[Content_Types].xml", WriteContentTypesAsync, cancellationToken);
         await WritePartAsync("_rels/.rels", WriteRootRelationshipsAsync, cancellationToken);
         completed = true;
         await archive.DisposeAsync();
+
+        if (password is not null)
+        {
+            await stream.WriteAsync(PackageEncryption.Encrypt(deferred.Kept, password), cancellationToken);
+        }
+
+        await deferred.DisposeAsync();
 
         if (leaveOpen == false)
         {
@@ -219,10 +318,18 @@ public sealed class XlsxWriter : IAsyncDisposable
 
     private async Task<SheetWriter> AddSheetCoreAsync(string name, CancellationToken cancellationToken)
     {
+        deferred.Decide(password is not null);
         int index = sheets.Count;
         ZipArchiveEntry entry = archive.CreateEntry(SheetPath(index), CompressionLevel.Optimal);
         Stream entryStream = await entry.OpenAsync(cancellationToken);
-        SheetWriter sheet = new(name, index, entryStream, styles, SheetExists);
+        SharedStringTable? table = null;
+
+        if (sharedStrings == true)
+        {
+            table = strings;
+        }
+
+        SheetWriter sheet = new(name, index, entryStream, styles, SheetExists, table, cellPictures);
         sheets.Add(sheet);
 
         return sheet;
@@ -380,6 +487,26 @@ public sealed class XlsxWriter : IAsyncDisposable
             await WriteRelationshipAsync(xml, "rId" + Text(sheets.Count + 2), ThreadedCommentsXml.PersonRelationship, "persons/person.xml");
         }
 
+        if (strings.HasStrings == true)
+        {
+            await WriteRelationshipAsync(xml, "rId" + Text(sheets.Count + 3), SharedStringsRelationship, "sharedStrings.xml");
+        }
+
+        if (styles.UsesCheckbox == true)
+        {
+            await WriteRelationshipAsync(xml, "rIdBags", FeaturePropertyBags.Relationship, FeaturePropertyBags.DefaultTarget);
+        }
+
+        if (cellPictures.Count > 0)
+        {
+            await WriteRelationshipAsync(xml, "rIdMeta", DynamicArrayMetadata.Relationship, "metadata.xml");
+
+            for (int index = 0; index < richParts.Count; index++)
+            {
+                await WriteRelationshipAsync(xml, "rIdRich" + Text(index + 1), richParts[index].Relationship, richParts[index].Path["xl/".Length..]);
+            }
+        }
+
         await xml.WriteEndElementAsync();
         await xml.WriteEndDocumentAsync();
     }
@@ -405,6 +532,26 @@ public sealed class XlsxWriter : IAsyncDisposable
 
         await WriteOverrideTypeAsync(xml, "/xl/styles.xml", Ooxml.StylesContentType);
 
+        if (strings.HasStrings == true)
+        {
+            await WriteOverrideTypeAsync(xml, "/xl/sharedStrings.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml");
+        }
+
+        if (styles.UsesCheckbox == true)
+        {
+            await WriteOverrideTypeAsync(xml, "/xl/" + FeaturePropertyBags.DefaultTarget, FeaturePropertyBags.ContentType);
+        }
+
+        if (cellPictures.Count > 0)
+        {
+            await WriteOverrideTypeAsync(xml, "/xl/metadata.xml", DynamicArrayMetadata.ContentType);
+
+            foreach ((string path, string contentType, string _) in richParts)
+            {
+                await WriteOverrideTypeAsync(xml, "/" + path, contentType);
+            }
+        }
+
         foreach ((string partName, string contentType) in drawings.Overrides)
         {
             await WriteOverrideTypeAsync(xml, partName, contentType);
@@ -414,11 +561,17 @@ public sealed class XlsxWriter : IAsyncDisposable
         await xml.WriteEndDocumentAsync();
     }
 
-    private static async Task WriteRootRelationshipsAsync(XmlWriter xml)
+    private async Task WriteRootRelationshipsAsync(XmlWriter xml)
     {
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "Relationships", Ooxml.PackageRelationshipsNamespace);
         await WriteRelationshipAsync(xml, "rId1", Ooxml.OfficeDocumentRelationship, "xl/workbook.xml");
+
+        for (int index = 0; index < propertyWrites.Count; index++)
+        {
+            await WriteRelationshipAsync(xml, "rId" + SheetXml.Text(index + 2), propertyWrites[index].RelationshipType, propertyWrites[index].Path);
+        }
+
         await xml.WriteEndElementAsync();
         await xml.WriteEndDocumentAsync();
     }

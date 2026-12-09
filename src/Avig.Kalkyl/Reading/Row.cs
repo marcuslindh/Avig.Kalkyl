@@ -55,6 +55,17 @@ public sealed class Row
         return this[column].TryGetText(out value);
     }
 
+    /// <summary>Gets the text with its formatting in a column, if parts of the cell's text have fonts of their own.</summary>
+    /// <param name="column">The column, 0-based.</param>
+    /// <param name="value">The text and its runs.</param>
+    /// <returns>True when the cell holds formatted text.</returns>
+    public bool TryGetRichText(int column, [NotNullWhen(true)] out RichText? value)
+    {
+        value = this[column].RichText;
+
+        return value is not null;
+    }
+
     /// <summary>Gets the number in a column, if the cell holds a number.</summary>
     /// <param name="column">The column, 0-based.</param>
     /// <param name="value">The number.</param>

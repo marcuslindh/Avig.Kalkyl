@@ -28,7 +28,7 @@ internal sealed class CreatedTable
     public List<string> Columns { get; set; }
 
     /// <summary>The functions of the totals row, by column.</summary>
-    public TotalsFunction[] Functions { get; }
+    public TotalsFunction[] Functions { get; set; }
 
     /// <summary>The rows and columns of the data, which the filter buttons cover with the heading row.</summary>
     public CellRange FilterRange => new(Range.First, new CellAddress(Range.Last.Row - TotalsRows, Range.Last.Column));
@@ -63,6 +63,20 @@ internal sealed class TableRegistry
     }
 
     public IReadOnlyList<CreatedTable> Created => created;
+
+    /// <summary>The table added with this name, if one was.</summary>
+    public bool TryFind(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CreatedTable? table)
+    {
+        table = created.Find(candidate => string.Equals(candidate.Definition.Name, name, StringComparison.OrdinalIgnoreCase) == true);
+
+        return table is not null;
+    }
+
+    /// <summary>A table taken away (RemoveTable): it is no longer written.</summary>
+    public void Remove(CreatedTable table)
+    {
+        created.Remove(table);
+    }
 
     public Result Add(Worksheet sheet, Table table, CellRange range)
     {
@@ -258,6 +272,27 @@ internal sealed class TableRegistry
         return text.ToString();
     }
 
+    /// <summary>The headings of a table from its heading cells: unique, and ColumnN for an empty one.</summary>
+    internal static List<string> HeadingsAt(Worksheet sheet, int row, int firstColumn, int count, bool fromCells)
+    {
+        return Headings(sheet, row, firstColumn, count, fromCells);
+    }
+
+    /// <summary>Writes headings into the heading cells, as text, where a cell does not already hold that text.</summary>
+    internal static void WriteHeadingCells(Worksheet sheet, int row, int firstColumn, IReadOnlyList<string> columns)
+    {
+        for (int index = 0; index < columns.Count; index++)
+        {
+            int column = firstColumn + index;
+            Cell current = sheet[row, column];
+
+            if (current.Value.TryGetText(out string? text) == false || string.Equals(text, columns[index], StringComparison.Ordinal) == false)
+            {
+                sheet.SetValue(row, column, CellValue.Text(columns[index]));
+            }
+        }
+    }
+
     private static List<string> Headings(Worksheet sheet, int row, int firstColumn, int count, bool fromCells)
     {
         List<string> headings = [];
@@ -300,16 +335,7 @@ internal sealed class TableRegistry
             return;
         }
 
-        for (int index = 0; index < table.Columns.Count; index++)
-        {
-            int column = table.Range.First.Column + index;
-            Cell current = table.Sheet[table.Range.First.Row, column];
-
-            if (current.Value.TryGetText(out string? text) == false || string.Equals(text, table.Columns[index], StringComparison.Ordinal) == false)
-            {
-                table.Sheet.SetValue(table.Range.First.Row, column, CellValue.Text(table.Columns[index]));
-            }
-        }
+        WriteHeadingCells(table.Sheet, table.Range.First.Row, table.Range.First.Column, table.Columns);
     }
 
     private static void WriteTotals(CreatedTable table)

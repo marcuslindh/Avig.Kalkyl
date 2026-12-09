@@ -24,6 +24,7 @@ internal static partial class StructureXml
         ["dataValidations"] = "dataValidation",
         ["conditionalFormattings"] = "conditionalFormatting",
         ["sparklines"] = "sparkline",
+        ["sparklineGroups"] = "sparklineGroup",
         ["protectedRanges"] = "protectedRange",
         ["ignoredErrors"] = "ignoredError",
     };
@@ -39,15 +40,44 @@ internal static partial class StructureXml
             return true;
         }
 
+        // A change to one of the file's rules is made between the moves before and after it.
+        if (changes.Any(change => IsEditFor(change, sheet)) == true)
+        {
+            List<FormulaMover.Change> run = [];
+
+            foreach (FormulaMover.Change change in changes)
+            {
+                if (IsEditFor(change, sheet) == false)
+                {
+                    run.Add(change);
+
+                    continue;
+                }
+
+                if ((run.Count > 0 && MoveSheetElement(element, sheet, run) == false) || ApplyEdit(change, element) == false || RemoveEmptyLists(element) == false)
+                {
+                    return false;
+                }
+
+                run.Clear();
+            }
+
+            return run.Count == 0 || MoveSheetElement(element, sheet, run);
+        }
+
         List<XElement> gone = [];
 
         foreach (XElement item in element.DescendantsAndSelf().ToList())
         {
             string local = item.Name.LocalName;
 
+            // A link and a comment thread sit on their cell, and a sort takes them along; the other ranges stay.
+            bool onCell = local is "hyperlink" or "threadedComment";
+            FormulaMover.ClearKind kind = KindOf(local);
+
             foreach (XAttribute attribute in item.Attributes().Where(attribute => attribute.Name.LocalName is "ref" or "sqref" && attribute.Name.NamespaceName.Length == 0).ToList())
             {
-                string moved = MoveRanges(attribute.Value, sheet, changes);
+                string moved = MoveRanges(attribute.Value, sheet, changes, onCell, kind);
 
                 // A merge of one cell is no merge.
                 if (moved.Length == 0 || (local == "mergeCell" && moved.Contains(':', StringComparison.Ordinal) == false))
@@ -62,7 +92,7 @@ internal static partial class StructureXml
 
             if (local == "sqref" && item.HasElements == false)
             {
-                string moved = MoveRanges(item.Value, sheet, changes);
+                string moved = MoveRanges(item.Value, sheet, changes, false, KindOf(item.Parent?.Name.LocalName ?? string.Empty));
 
                 if (moved.Length == 0 && item.Parent is XElement owner)
                 {
@@ -76,10 +106,6 @@ internal static partial class StructureXml
             else if (local is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false)
             {
                 item.Value = MoveFormula(item.Value, sheet, changes);
-            }
-            else if (local == "hyperlink" && item.Attribute("location") is XAttribute location)
-            {
-                location.Value = MoveFormula(location.Value, sheet, changes);
             }
         }
 
@@ -96,6 +122,35 @@ internal static partial class StructureXml
         return RemoveEmptyLists(element);
     }
 
+    /// <summary>Whether a change is an edit of one of the sheet's rules or sparkline groups, made in turn with the moves.</summary>
+    private static bool IsEditFor(FormulaMover.Change change, string sheet)
+    {
+        return RuleEdit.IsFor(change, sheet) == true || SparklineEdit.IsFor(change, sheet) == true;
+    }
+
+    private static bool ApplyEdit(FormulaMover.Change change, XElement element)
+    {
+        if (change.SparklineEdit is SparklineEdit sparklines)
+        {
+            return sparklines.Apply(element);
+        }
+
+        return change.RuleEdit!.Apply(element);
+    }
+
+    /// <summary>What a clear of the file's sheet part takes of an element: by its local name (also the x14 ones).</summary>
+    private static FormulaMover.ClearKind KindOf(string local)
+    {
+        return local switch
+        {
+            "conditionalFormatting" => FormulaMover.ClearKind.ConditionalFormats,
+            "dataValidation" => FormulaMover.ClearKind.DataValidation,
+            "hyperlink" => FormulaMover.ClearKind.Hyperlinks,
+            "threadedComment" => FormulaMover.ClearKind.Notes,
+            _ => FormulaMover.ClearKind.None,
+        };
+    }
+
     /// <summary>A formula after every change; references without a sheet point to <paramref name="sheet"/> (null in a chart, whose formulas name their sheets).</summary>
     public static string MoveFormula(string formula, string? sheet, IReadOnlyList<FormulaMover.Change> changes)
     {
@@ -108,50 +163,76 @@ internal static partial class StructureXml
     }
 
     /// <summary>A list of ranges (A1:B2 C3) after the changes to <paramref name="sheet"/>, without those that are deleted; empty when none is left.</summary>
-    public static string MoveRanges(string ranges, string sheet, IReadOnlyList<FormulaMover.Change> changes)
+    public static string MoveRanges(string ranges, string sheet, IReadOnlyList<FormulaMover.Change> changes, bool onCell = false, FormulaMover.ClearKind kind = FormulaMover.ClearKind.None)
     {
         StringBuilder moved = new();
 
         foreach (string part in ranges.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
-            string result = part;
-
-            if (CellRange.TryParse(part.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange range) == true)
+            if (CellRange.TryParse(part.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange range) == false)
             {
-                bool kept = true;
+                Append(moved, part);
 
-                foreach (FormulaMover.Change change in changes.Where(change => string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true))
+                continue;
+            }
+
+            // A clear can cut a range into pieces, so each part becomes a list.
+            List<CellRange> pieces = [range];
+
+            foreach (FormulaMover.Change change in changes.Where(change => string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true))
+            {
+                List<CellRange> next = [];
+
+                foreach (CellRange piece in pieces)
                 {
-                    if (FormulaMover.TryMoveRange(range, change, out range) == false)
+                    if (change.Cleared is (CellRange cleared, FormulaMover.ClearKind clearedKind) && clearedKind == kind && kind != FormulaMover.ClearKind.None)
                     {
-                        kept = false;
+                        next.AddRange(FormulaMover.Subtract(piece, cleared));
 
-                        break;
+                        continue;
                     }
+
+                    if (FormulaMover.TryMoveRange(piece, change, out CellRange movedPiece) == false)
+                    {
+                        continue;
+                    }
+
+                    if (onCell == true && movedPiece.First == movedPiece.Last)
+                    {
+                        CellAddress sorted = FormulaMover.SortCell(movedPiece.First, change);
+                        movedPiece = new CellRange(sorted, sorted);
+                    }
+
+                    next.Add(movedPiece);
                 }
 
-                if (kept == false)
-                {
-                    continue;
-                }
-
-                result = range.ToString();
-
-                if (range.First == range.Last && part.Contains(':', StringComparison.Ordinal) == false)
-                {
-                    result = range.First.ToString();
-                }
+                pieces = next;
             }
 
-            if (moved.Length > 0)
+            foreach (CellRange piece in pieces)
             {
-                moved.Append(' ');
-            }
+                string result = piece.ToString();
 
-            moved.Append(result);
+                if (piece.First == piece.Last && (part.Contains(':', StringComparison.Ordinal) == false || pieces.Count > 1))
+                {
+                    result = piece.First.ToString();
+                }
+
+                Append(moved, result);
+            }
         }
 
         return moved.ToString();
+    }
+
+    private static void Append(StringBuilder ranges, string range)
+    {
+        if (ranges.Length > 0)
+        {
+            ranges.Append(' ');
+        }
+
+        ranges.Append(range);
     }
 
     /// <summary>The comments of a sheet: each comment's cell moves, and a comment on a deleted cell goes.</summary>
@@ -242,6 +323,96 @@ internal static partial class StructureXml
     /// </summary>
     public static void MoveDrawing(XElement drawing, string sheet, IReadOnlyList<FormulaMover.Change> changes)
     {
+        // The moves and the drawings moved or taken away, in the order they were made.
+        List<FormulaMover.Change> batch = [];
+
+        foreach (FormulaMover.Change change in changes)
+        {
+            if (change.DrawingEdit is not { } edit)
+            {
+                batch.Add(change);
+
+                continue;
+            }
+
+            MoveDrawingBy(drawing, sheet, batch);
+            batch.Clear();
+
+            if (string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                EditDrawing(drawing, edit.Name, edit.Area);
+            }
+        }
+
+        MoveDrawingBy(drawing, sheet, batch);
+    }
+
+    /// <summary>The name of what an anchor holds (its cNvPr), looking inside mc:AlternateContent; empty when it has none.</summary>
+    public static string AnchorName(XElement anchor)
+    {
+        XElement? content = anchor.Elements().FirstOrDefault(element => element.Name.LocalName is not ("from" or "to" or "pos" or "ext" or "clientData"));
+
+        if (content is not null && content.Name.LocalName == "AlternateContent")
+        {
+            content = content.Elements().FirstOrDefault()?.Elements().FirstOrDefault();
+        }
+
+        return (string?)content?.Descendants().FirstOrDefault(element => element.Name.LocalName == "cNvPr")?.Attribute("name") ?? string.Empty;
+    }
+
+    /// <summary>What an anchor holds: graphicFrame (a chart or a slicer), pic, sp, cxnSp or grpSp, looking inside mc:AlternateContent.</summary>
+    public static XElement? AnchorContent(XElement anchor)
+    {
+        XElement? content = anchor.Elements().FirstOrDefault(element => element.Name.LocalName is not ("from" or "to" or "pos" or "ext" or "clientData"));
+
+        if (content is not null && content.Name.LocalName == "AlternateContent")
+        {
+            content = content.Elements().FirstOrDefault()?.Elements().FirstOrDefault();
+        }
+
+        return content;
+    }
+
+    /// <summary>The anchors with the name taken away (no area) or drawn over the area: from its first cell to the corner after its last.</summary>
+    private static void EditDrawing(XElement drawing, string name, CellRange? area)
+    {
+        foreach (XElement anchor in drawing.Elements().Where(anchor => anchor.Name.LocalName is "twoCellAnchor" or "oneCellAnchor" or "absoluteAnchor" && string.Equals(AnchorName(anchor), name, StringComparison.OrdinalIgnoreCase) == true).ToList())
+        {
+            if (area is not CellRange cells)
+            {
+                anchor.Remove();
+
+                continue;
+            }
+
+            SetMarker(Child(anchor, "from"), cells.First.Column, cells.First.Row);
+            SetMarker(Child(anchor, "to"), cells.Last.Column + 1, cells.Last.Row + 1);
+        }
+    }
+
+    private static void SetMarker(XElement? marker, int column, int row)
+    {
+        if (marker is null)
+        {
+            return;
+        }
+
+        foreach ((string name, int value) in new[] { ("col", column), ("colOff", 0), ("row", row), ("rowOff", 0) })
+        {
+            if (Child(marker, name) is XElement element)
+            {
+                element.Value = SheetXml.Text(value);
+            }
+        }
+    }
+
+    private static void MoveDrawingBy(XElement drawing, string sheet, List<FormulaMover.Change> changes)
+    {
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
         foreach (XElement anchor in drawing.Elements())
         {
             if (anchor.Name.LocalName is not ("twoCellAnchor" or "oneCellAnchor") || (string?)anchor.Attribute("editAs") == "absolute")
@@ -324,9 +495,43 @@ internal static partial class StructureXml
         }
     }
 
-    /// <summary>The series formulas (c:f) of a chart part.</summary>
-    public static void MoveChart(XContainer chart, IReadOnlyList<FormulaMover.Change> changes)
+    /// <summary>
+    /// The series formulas (c:f) of a chart part moved by the changes, and the changes made to the
+    /// part itself (<see cref="FormulaMover.Change.ChartEdit"/>, when <paramref name="part"/> names it)
+    /// in turn: a reference set by a change moves only with the changes after it.
+    /// </summary>
+    public static void MoveChart(XContainer chart, IReadOnlyList<FormulaMover.Change> changes, string? part = null)
     {
+        List<FormulaMover.Change> pending = [];
+        XElement? root = chart as XElement ?? (chart as XDocument)?.Root;
+
+        foreach (FormulaMover.Change change in changes)
+        {
+            if (change.ChartEdit is not ChartEdit edit)
+            {
+                pending.Add(change);
+
+                continue;
+            }
+
+            if (root is not null && part is not null && string.Equals(edit.Part, part, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                MoveChartFormulas(chart, pending);
+                pending.Clear();
+                ChartParts.Apply(root, edit);
+            }
+        }
+
+        MoveChartFormulas(chart, pending);
+    }
+
+    private static void MoveChartFormulas(XContainer chart, List<FormulaMover.Change> changes)
+    {
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
         foreach (XElement formula in chart.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false).ToList())
         {
             formula.Value = MoveFormula(formula.Value, null, changes);
@@ -340,6 +545,14 @@ internal static partial class StructureXml
         foreach (FormulaMover.Change change in changes.Where(change => string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true))
         {
             if (FormulaMover.TryMoveCell(moved, change, out moved) == false)
+            {
+                return false;
+            }
+
+            moved = FormulaMover.SortCell(moved, change);
+
+            // A note or a thread taken away: its comment and its VML box go (TryMoveCell is for those alone).
+            if (change.Cleared is (CellRange cleared, FormulaMover.ClearKind.Notes) && cleared.Contains(moved) == true)
             {
                 return false;
             }

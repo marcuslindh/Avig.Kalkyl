@@ -11,7 +11,9 @@ namespace Avig.Kalkyl.Fuzz;
 internal static class Program
 {
     /// <summary>An input that takes longer than this is saved, because a hang is a finding too.</summary>
-    private static readonly TimeSpan SlowInput = TimeSpan.FromSeconds(2);
+    // Above the two seconds the formula targets give each of their two steps before the token stops
+    // it: a step stopped by its token is not a finding, one that runs on past it is.
+    private static readonly TimeSpan SlowInput = TimeSpan.FromSeconds(5);
 
     private static readonly FuzzTarget[] Targets =
     [

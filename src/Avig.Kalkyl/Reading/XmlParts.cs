@@ -75,47 +75,6 @@ internal static class XmlParts
         return OpcXml.TryGetRelationshipId(reader, out id);
     }
 
-    /// <summary>
-    /// Reads the text in an &lt;si&gt; or &lt;is&gt;: either one &lt;t&gt; or several &lt;r&gt;&lt;t&gt;
-    /// (formatted text). Phonetic text (&lt;rPh&gt;, for Japanese) is left out. Afterwards the reader
-    /// is on the element's end.
-    /// </summary>
-    public static async Task<string> ReadRichTextAsync(XmlReader reader)
-    {
-        if (reader.IsEmptyElement == true)
-        {
-            return string.Empty;
-        }
-
-        int depth = reader.Depth;
-        StringBuilder text = new();
-        await reader.ReadAsync();
-
-        while (IsEnd(reader, depth) == false)
-        {
-            if (IsElement(reader, "t") == true)
-            {
-                text.Append(await reader.ReadElementContentAsStringAsync());
-
-                continue;
-            }
-
-            if (IsElement(reader, "rPh") == true || IsElement(reader, "phoneticPr") == true)
-            {
-                await reader.SkipAsync();
-
-                continue;
-            }
-
-            if (await reader.ReadAsync() == false)
-            {
-                break;
-            }
-        }
-
-        return Internal.CellText.Decode(text.ToString());
-    }
-
     /// <summary>The relationships in a .rels file: id to (type, target). External ones are left out.</summary>
     public static async Task<Dictionary<string, (string Type, string Target)>> ReadRelationshipsAsync(ZipArchive archive, string relsPath, CancellationToken cancellationToken)
     {

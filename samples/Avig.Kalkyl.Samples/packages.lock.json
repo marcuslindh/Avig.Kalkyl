@@ -10,8 +10,8 @@
       },
       "Avig.OpenXml": {
         "type": "Transitive",
-        "resolved": "0.3.2",
-        "contentHash": "ixpHJphKeiYNqR2bQycSpH2XCPWQoSbxYFbZRygsA4FnQtcmmqHFCWWpNQP4Oi+FGHu64lLPwin/jlbkoDC5tw==",
+        "resolved": "0.4.0",
+        "contentHash": "9snbv8dYS+sJSaYFPMYxFjecDRPqRN1aE/YkzQj3pu8L+aJ7wldJZxBFw/364PMD0Zzzh9OOZEINCXGx6ExSsg==",
         "dependencies": {
           "Avig.Result": "1.0.2"
         }
@@ -24,7 +24,7 @@
       "avig.kalkyl": {
         "type": "Project",
         "dependencies": {
-          "Avig.OpenXml": "[0.3.2, )",
+          "Avig.OpenXml": "[0.4.0, )",
           "Avig.Result": "[1.0.2, )"
         }
       }

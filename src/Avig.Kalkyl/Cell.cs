@@ -12,14 +12,27 @@ public readonly struct Cell : IEquatable<Cell>
 {
     private readonly Style? style;
 
-    private Cell(CellValue value, string? formula, Style? style, bool dynamic, SharedOrigin? shared = null)
+    /// <summary>The cell's formatted text or its picture, in one field so that a cell stays small.</summary>
+    private readonly object? attachment;
+
+    private Cell(CellValue value, string? formula, Style? style, bool dynamic, SharedOrigin? shared = null, object? attachment = null)
     {
         Value = value;
         Formula = formula;
         this.style = style;
         Dynamic = dynamic;
         Shared = shared;
+        this.attachment = attachment;
     }
+
+    /// <summary>
+    /// The text with its formatting, when parts of it have fonts of their own; null otherwise.
+    /// <see cref="Value"/> is the same text without the formatting.
+    /// </summary>
+    public RichText? RichText => attachment as RichText;
+
+    /// <summary>The picture placed in the cell (Excel 365's Place in Cell), or null. Formulas see #VALUE! there, as in Excel's file.</summary>
+    public Picture? Picture => attachment as Picture;
 
     /// <summary>
     /// For a cell of a shared formula read from a file: the formula of the first cell and how far
@@ -47,8 +60,9 @@ public readonly struct Cell : IEquatable<Cell>
     public string? Formula { get; }
 
     /// <summary>
-    /// How the cell looks. When reading, font, fill, number format and alignment are filled in;
-    /// borders, theme colours and indexed colours are not.
+    /// How the cell looks. When reading, font, fill, number format, alignment and the named style are
+    /// filled in, theme colours by their names in <see cref="ThemeColors"/>; borders, tinted theme
+    /// colours and indexed colours are not, and the cell keeps them while its style is unchanged.
     /// </summary>
     public Style Style => style ?? Style.Default;
 
@@ -64,6 +78,31 @@ public readonly struct Cell : IEquatable<Cell>
     public static Cell Of(CellValue value)
     {
         return new Cell(value, null, null, false);
+    }
+
+    /// <summary>Creates a cell holding text in which parts have fonts of their own.</summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The cell; its value is the whole text.</returns>
+    public static Cell FromRichText(RichText text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return new Cell(CellValue.Text(text.Text), null, null, false, null, text);
+    }
+
+    /// <summary>Creates a cell that shows a picture in it, as Excel 365's Place in Cell does: the picture fits the cell and moves and sorts with it.</summary>
+    /// <param name="picture">A PNG, JPEG, GIF, BMP or TIFF picture; Excel does not place an SVG in a cell.</param>
+    /// <returns>The cell.</returns>
+    public static Cell FromPicture(Picture picture)
+    {
+        ArgumentNullException.ThrowIfNull(picture);
+
+        if (picture.Format == PictureFormat.Svg)
+        {
+            throw new ArgumentException("Excel places only raster pictures (PNG, JPEG, GIF, BMP, TIFF) in a cell, not an SVG.", nameof(picture));
+        }
+
+        return new Cell(CellValue.Error("#VALUE!"), null, null, false, null, picture);
     }
 
     /// <summary>Creates a formula cell.</summary>
@@ -124,6 +163,18 @@ public readonly struct Cell : IEquatable<Cell>
         return new Cell(value, formula, style, dynamic, shared);
     }
 
+    /// <summary>Internal factory for the reader: a text cell with its formatting.</summary>
+    internal static Cell CreateRich(RichText text, Style? style)
+    {
+        return new Cell(CellValue.Text(text.Text), null, style, false, null, text);
+    }
+
+    /// <summary>The cell with another formula (moved, copied), its value, style and formatted text kept.</summary>
+    internal Cell WithFormula(string? formula)
+    {
+        return new Cell(Value, formula, style, Dynamic, null, attachment);
+    }
+
     /// <summary>Gets the text, if the cell holds text.</summary>
     /// <param name="value">The text.</param>
     /// <returns>True when the cell holds text.</returns>
@@ -171,7 +222,34 @@ public readonly struct Cell : IEquatable<Cell>
     {
         ArgumentNullException.ThrowIfNull(newStyle);
 
-        return new Cell(Value, Formula, newStyle, Dynamic, Shared);
+        return new Cell(Value, Formula, newStyle, Dynamic, Shared, attachment);
+    }
+
+    /// <summary>Gives the cell a named style, such as <see cref="NamedStyle.Heading1"/>; what its style sets besides wins.</summary>
+    /// <param name="namedStyle">The named style.</param>
+    /// <returns>A new cell.</returns>
+    public Cell Named(NamedStyle namedStyle)
+    {
+        ArgumentNullException.ThrowIfNull(namedStyle);
+
+        return WithStyle(Style with { NamedStyle = namedStyle });
+    }
+
+    /// <summary>Gives the cell a border.</summary>
+    /// <param name="border">The border, for example <c>CellBorder.All(BorderStyle.Thin)</c>.</param>
+    /// <returns>A new cell.</returns>
+    public Cell Border(CellBorder border)
+    {
+        ArgumentNullException.ThrowIfNull(border);
+
+        return WithStyle(Style with { Border = border });
+    }
+
+    /// <summary>Strikes the text through.</summary>
+    /// <returns>A new cell.</returns>
+    public Cell Strikethrough()
+    {
+        return WithStyle(Style with { Strikethrough = true });
     }
 
     /// <summary>Makes the text bold.</summary>
@@ -269,6 +347,13 @@ public readonly struct Cell : IEquatable<Cell>
         return WithStyle(Style with { Unlocked = true });
     }
 
+    /// <summary>Returns a copy shown as a checkbox (Excel 365), ticked when the value is TRUE: <c>Cell.Of(true).Checkbox()</c>.</summary>
+    /// <returns>The cell, with a checkbox.</returns>
+    public Cell Checkbox()
+    {
+        return WithStyle(Style with { Checkbox = true });
+    }
+
     /// <inheritdoc/>
     public override string ToString()
     {
@@ -285,7 +370,8 @@ public readonly struct Cell : IEquatable<Cell>
     {
         return Value.Equals(other.Value)
             && string.Equals(Formula, other.Formula, StringComparison.Ordinal)
-            && Style.Equals(other.Style);
+            && Style.Equals(other.Style)
+            && Equals(attachment, other.attachment);
     }
 
     /// <inheritdoc/>

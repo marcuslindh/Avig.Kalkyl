@@ -1653,6 +1653,14 @@ public static partial class Fx
         return Call<FxAny>("IFS", arguments);
     }
 
+    /// <summary>Excel's IMAGE function.</summary>
+    public static FxAny Image(FxText source, FxText? altText = null, FxNumber? sizing = null, FxNumber? height = null, FxNumber? width = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        List<FxValue?> arguments = [source, altText, sizing, height, width];
+        return Call<FxAny>("IMAGE", arguments);
+    }
+
     /// <summary>Excel's INDEX function.</summary>
     public static FxReference Index(FxValue array, FxNumber row, FxNumber? column = null, FxNumber? area = null)
     {
@@ -2397,6 +2405,15 @@ public static partial class Fx
         ArgumentNullException.ThrowIfNull(array2);
         List<FxValue?> arguments = [array1, array2];
         return Call<FxNumber>("PEARSON", arguments);
+    }
+
+    /// <summary>Excel's PERCENTOF function.</summary>
+    public static FxNumber PercentOf(FxValue dataSubset, FxValue dataAll)
+    {
+        ArgumentNullException.ThrowIfNull(dataSubset);
+        ArgumentNullException.ThrowIfNull(dataAll);
+        List<FxValue?> arguments = [dataSubset, dataAll];
+        return Call<FxNumber>("PERCENTOF", arguments);
     }
 
     /// <summary>Excel's PERCENTILE function.</summary>
@@ -3356,6 +3373,14 @@ public static partial class Fx
         ArgumentNullException.ThrowIfNull(percent);
         List<FxValue?> arguments = [array, percent];
         return Call<FxNumber>("TRIMMEAN", arguments);
+    }
+
+    /// <summary>Excel's TRIMRANGE function.</summary>
+    public static FxReference TrimRange(FxReference range, FxNumber? trimRows = null, FxNumber? trimColumns = null)
+    {
+        ArgumentNullException.ThrowIfNull(range);
+        List<FxValue?> arguments = [range, trimRows, trimColumns];
+        return Call<FxReference>("TRIMRANGE", arguments);
     }
 
     /// <summary>Excel's TRUE function.</summary>

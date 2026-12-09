@@ -1059,6 +1059,699 @@ public sealed class ReadmeExamples : IDisposable
     }
 
     [Fact]
+    public async Task Data_validation()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Hours").IsSuccess(out Worksheet? sheet));
+        Assert.True(book.AddSheet("Lists").IsSuccess(out _));
+
+        #region example: data-validation
+        sheet.AddDataValidation("B2:B100", DataValidation.List("Open", "Done", "Cancelled"));
+        sheet.AddDataValidation("C2:C100", DataValidation.ListFrom("Lists!$A$1:$A$20"));     // the values in cells
+
+        DataValidation hours = DataValidation.Between(ValidationType.Number, 0, 24) with
+        {
+            InputTitle = "Hours",
+            InputMessage = "Hours worked that day, 0–24.",
+            ErrorMessage = "A day has 24 hours.",
+        };
+
+        sheet.AddDataValidation("D2:D100", hours);
+        sheet.AddDataValidation("E2:E100", DataValidation.Compare(ComparisonOperator.GreaterThanOrEqual, new DateOnly(2026, 1, 1)));
+        sheet.AddDataValidation("F2:F100", DataValidation.Custom("COUNTIF($F$2:$F$100,F2)=1") with
+        {
+            Alert = ValidationAlert.Warning,                // asks instead of refusing
+            ErrorMessage = "The id is already used.",
+        });
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+    }
+
+    [Fact]
+    public async Task Rich_text()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Invoice").IsSuccess(out Worksheet? sheet));
+
+        #region example: rich-text
+        RichText total = new(
+            new RichTextRun("Total: "),
+            new RichTextRun("1 600 kr") { Bold = true, FontColor = "#C00000" },
+            new RichTextRun(" (incl. VAT"),
+            new RichTextRun("1") { Superscript = true },
+            new RichTextRun(")"));
+
+        sheet["A1"] = Cell.FromRichText(total).FontSize(14);    // the cell's font is the runs' default
+
+        Cell read = sheet["A1"];
+        Console.WriteLine(read.Value);                           // Total: 1 600 kr (incl. VAT1) – the plain text
+        Console.WriteLine(read.RichText!.Runs[1].Bold);          // True
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+        Assert.Equal(5, read.RichText.Runs.Count);
+    }
+
+    [Fact]
+    public async Task Changing_tables()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Orders").IsSuccess(out Worksheet? orders));
+        orders["A1"] = "Customer";
+        orders["B1"] = "Amount";
+        orders["C1"] = "VAT";
+        orders["A2"] = "Ask AB";
+        orders["B2"] = 100;
+        orders["C2"] = Cell.FromFormula("Orders[[#This Row],[Amount]]*0.25");
+        Assert.True(orders.AddTable(new Table("Orders"), "A1:C2").IsSuccess(out _, out _));
+        orders["F1"] = "Amount";
+        orders["F2"] = 1;
+        Assert.True(orders.AddTable(new Table("Old"), "F1:F2").IsSuccess(out _, out _));
+        await template.SaveAsync("orders-template.xlsx");
+
+        #region example: tables-change
+        Result<Workbook> opened = await Workbook.OpenAsync("orders-template.xlsx");
+
+        if (opened.IsFailure(out string? error, out _, out Workbook? book) == true || book.Sheet("Orders").IsSuccess(out Worksheet? sheet) == false)
+        {
+            return;
+        }
+
+        foreach ((string customer, double amount) in new[] { ("Ek AB", 1200.0), ("Lind HB", 640.0) })
+        {
+            // A row under the table's data: the totals row moves down, calculated columns get their formula.
+            if (sheet.AddTableRow("Orders", [customer, amount]).IsFailure(out error, out _) == true)
+            {
+                Console.WriteLine(error);                   // Conflict: the row under the table is not empty
+
+                return;
+            }
+        }
+
+        sheet["D1"] = "Paid";
+        sheet.ResizeTable("Orders", "A1:D4");               // one column more; D1 is its heading
+
+        sheet.RemoveTable("Old");                           // the cells stay; Old[Amount] becomes Orders!$F$2:$F$9
+
+        await book.SaveAsync("orders.xlsx");
+        #endregion
+
+        Assert.Equal("A1:D4", book.Tables.Single().Range.ToString());
+        Assert.Equal((CellValue)"Lind HB", sheet["A4"].Value);
+    }
+
+    [Fact]
+    public async Task Named_styles_and_themes()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Budget").IsSuccess(out Worksheet? sheet));
+
+        #region example: named-styles
+        book.Theme = Theme.Office2023 with { Accent1 = "#7030A0" };      // the workbook's colours and fonts
+
+        sheet["A1"] = Cell.Of("Budget 2026").Named(NamedStyle.Title);
+        sheet["A3"] = Cell.Of("Costs").Named(NamedStyle.Heading2);
+        sheet["B4"] = Cell.Of(1200).Named(NamedStyle.Good);
+        sheet["B5"] = Cell.Of(-300).Named(NamedStyle.Bad);
+        sheet["B6"] = Cell.Of(900).Named(NamedStyle.Total);
+
+        NamedStyle note = new("Fine print", new Style { Italic = true, FontColor = ThemeColors.Accent1 });
+        sheet["A8"] = Cell.Of("Figures in thousands").Named(note);   // in the gallery under its own name
+        sheet["A9"] = Cell.Of("Purple").Background(ThemeColors.Accent1).FontColor(ThemeColors.Background1);
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+        Assert.Equal(NamedStyle.Total, sheet["B6"].Style.NamedStyle);
+    }
+
+    [Fact]
+    public async Task Borders_and_cell_formats()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? sheet));
+        #region example: borders
+        sheet["A1"] = Cell.Of("Total").Bold().Border(CellBorder.Under(BorderStyle.DoubleLine));
+        sheet["B2"] = Cell.Of(1200).Border(CellBorder.All(BorderStyle.Thin, "#808080"));
+        sheet["C2"] = Cell.Of("Overdue").WithStyle(new Style
+        {
+            Border = new CellBorder { Left = new BorderLine(BorderStyle.Thick, ThemeColors.Accent2) },
+            Pattern = CellPattern.LightUp,                  // stripes in PatternColor over Background
+            PatternColor = "#C00000",
+            Background = "#FFF2CC",
+        });
+        sheet["D2"] = Cell.Of("old price").Strikethrough();
+        sheet["E1"] = Cell.Of("Quarter").WithStyle(new Style { TextRotation = 45 });
+        sheet["F2"] = Cell.Of("Sub-item").WithStyle(new Style { Indent = 2, ShrinkToFit = true });
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+    }
+
+    [Fact]
+    public async Task Defined_names()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? data));
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? report));
+        data["B2"] = 100;
+        data["B3"] = 250;
+        #region example: names
+        book.DefineName("VAT", "0.25");
+        book.DefineName("Sales", "Data!$B$2:$B$13");
+        book.DefineName("Region", "\"North\"", report);           // local to the sheet
+
+        report["A1"] = Cell.FromFormula("SUM(Sales)*(1+VAT)");
+
+        foreach (DefinedNameInfo name in book.Names)
+        {
+            Console.WriteLine($"{name.Name} = {name.Formula} ({name.Sheet ?? "workbook"})");
+        }
+
+        book.RemoveName("Region", report);
+        #endregion
+
+        await book.RecalculateAsync();
+        Assert.Equal((CellValue)437.5, report["A1"].Value);
+    }
+
+    [Fact]
+    public async Task Listing_and_removing()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? sheet));
+        sheet.AddConditionalFormat("B2:B20", ConditionalFormat.DataBar("#638EC6"));
+        sheet.AddDataValidation("C2:C20", DataValidation.List("Yes", "No"));
+        Assert.True(sheet.AddNote("D2", new Note("Check")).IsSuccess(out _, out _));
+        sheet.AddHyperlink("A1", Hyperlink.ToUrl("https://example.com/"));
+        #region example: remove
+        foreach (ConditionalFormatInfo rule in sheet.ConditionalFormats)
+        {
+            Console.WriteLine($"{rule.Type} on {rule.Ranges}");
+        }
+
+        sheet.ClearConditionalFormats("B10:B20");           // the rule keeps B2:B9
+        sheet.ClearDataValidation("C2:C20");
+        sheet.RemoveNote("D2");
+        sheet.RemoveHyperlink("A1");
+        Console.WriteLine(sheet.RemoveComment("E5").Status); // NotFound
+        #endregion
+
+        Assert.Equal("B2:B9", sheet.ConditionalFormats.Single().Ranges);
+        Assert.Empty(sheet.DataValidations);
+    }
+
+    [Fact]
+    public async Task Drawings_of_a_file()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Dashboard").IsSuccess(out Worksheet? board));
+        board["A1"] = "x";
+        board["B1"] = 1;
+        Assert.True(board.AddShape(new Shape(ShapeKind.Rectangle) { Name = "Old logo" }, "D2:E3").IsSuccess(out _, out _));
+        Assert.True(board.AddChart(new Chart(ChartType.Column) { Series = [new ChartSeries("B", "Dashboard!B1:B1", "Dashboard!A1:A1")] }, "D5:H15").IsSuccess(out _, out _));
+        await template.SaveAsync("dashboard.xlsx");
+        #region example: drawings
+        Result<Workbook> opened = await Workbook.OpenAsync("dashboard.xlsx");
+
+        if (opened.IsFailure(out string? error, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        Worksheet sheet = book.Sheets[0];
+
+        foreach (DrawingInfo drawing in sheet.Drawings)
+        {
+            Console.WriteLine($"{drawing.Name}: {drawing.Kind} over {drawing.Area}");
+        }
+
+        string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+        sheet.MoveDrawing(chart, "J2:P20");
+        sheet.RemoveDrawing("Old logo");
+        await book.SaveAsync("dashboard.xlsx");
+        #endregion
+
+        Assert.Single(sheet.Drawings);
+    }
+
+    [Fact]
+    public async Task Pictures_in_cells()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Products").IsSuccess(out Worksheet? sheet));
+        Assert.True(Picture.FromBytes(DrawingTests.Png).IsSuccess(out Picture? logo));
+        #region example: cell-pictures
+        sheet["A1"] = "Product";
+        sheet["B1"] = "Picture";
+        sheet["A2"] = "Chair";
+        sheet["B2"] = Cell.FromPicture(logo);               // Place in Cell: sized to the cell, sorts with it
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+    }
+
+    [Fact]
+    public void Find_and_replace()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Prices").IsSuccess(out Worksheet? sheet));
+        sheet["A1"] = "Product";
+        sheet["A2"] = "Chair (old)";
+        sheet["A3"] = "Table (old)";
+        sheet["B2"] = Cell.FromFormula("Rates!B2*1.25");
+        #region example: find-replace
+        // Excel's wildcards: * any characters, ? one, ~ before either to find it as itself.
+        const string Outdated = "*(old)";
+
+        foreach (CellAddress cell in sheet.FindAll(Outdated, new FindOptions { MatchEntireCell = true }))
+        {
+            Console.WriteLine(cell);                         // A2, A3
+        }
+
+        sheet.Replace(" (old)", "");                         // text in the cells, and in formulas
+        book.Replace("Rates!", "Prices2027!");               // every sheet; Invalid if a formula would break
+
+        Result<CellAddress> total = sheet.Find("Total", new FindOptions { LookIn = FindIn.Values, MatchCase = true });
+        #endregion
+
+        Assert.Equal("Chair", sheet["A2"].Value.ToString());
+        Assert.Equal("Prices2027!B2*1.25", sheet["B2"].Formula);
+        Assert.Equal(ResultStatus.NotFound, total.Status);
+    }
+
+    [Fact]
+    public async Task Checkboxes()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Tasks").IsSuccess(out Worksheet? sheet));
+        #region example: checkboxes
+        sheet["A1"] = "Task";
+        sheet["B1"] = "Done";
+        sheet["A2"] = "Order chairs";
+        sheet["B2"] = Cell.Of(true).Checkbox();             // ticked; a click in Excel 365 changes it
+        sheet["A3"] = "Book the room";
+        sheet["B3"] = Cell.Of(false).Checkbox();
+        sheet["C1"] = Cell.FromFormula("COUNTIF(B2:B3,TRUE)");
+        #endregion
+
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+    }
+
+    [Fact]
+    public async Task Typed_lists_in_a_workbook()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Customers").IsSuccess(out Worksheet? sheet));
+        Assert.True(book.AddSheet("Report").IsSuccess(out Worksheet? report));
+        #region example: typed-document
+        // A header and one row per item, anywhere on a sheet, or as an Excel table.
+        sheet.Write(LoadCustomers());
+        report.WriteTable(LoadCustomers(), new Table("Customers"), new CellAddress(3, 1));
+
+        // More rows under the header the sheet has, matched by name.
+        sheet.Append([new Customer { Name = "Grace", Balance = 3m }]);
+
+        foreach (Result<Customer> row in sheet.Read<Customer>())
+        {
+            if (row.IsSuccess(out Customer? customer) == true)
+            {
+                Console.WriteLine(customer.Name);
+            }
+        }
+
+        IReadOnlyList<Result<Customer>> fromTable = book.ReadTable<Customer>("Customers");
+        #endregion
+
+        Assert.Equal(3, sheet.Read<Customer>().Count);
+        Assert.Equal(2, fromTable.Count);
+        using MemoryStream file = new();
+        await book.SaveAsync(file);
+        Assert.Empty(TestFiles.Validate(file));
+    }
+
+    [Fact]
+    public async Task Changing_the_charts_of_a_file()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Sales").IsSuccess(out Worksheet? sales));
+
+        for (int row = 1; row <= 12; row++)
+        {
+            sales[row, 0] = new DateTime(2026, row, 1).ToString("MMM", CultureInfo.InvariantCulture);
+            sales[row, 1] = row;
+            sales[row, 2] = row * 2;
+        }
+
+        Assert.True(sales.AddChart(new Chart(ChartType.Column) { Title = "2025", Series = [new ChartSeries("2025", "B2:B13", "A2:A13")] }, "E2:L18").IsSuccess(out _, out _));
+        await template.SaveAsync("sales.xlsx");
+        #region example: chart-edit
+        Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+        if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        Worksheet sheet = book.Sheets[0];
+        string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+
+        if (sheet.ReadChart(chart).IsSuccess(out ChartDetails? details) == true)
+        {
+            Console.WriteLine($"{details.Title}: {details.Types[0]}, values {details.Series[0].Values}");
+        }
+
+        // The chart keeps its look: only what is set changes.
+        sheet.SetChartTitle(chart, "Sales 2026");
+        sheet.SetChartSeries(chart, 0, new ChartSeries("2026", "C2:C13", "A2:A13"));
+        sheet.SetChartType(chart, ChartType.Line);           // column, bar, line, area, pie, doughnut
+        await book.SaveAsync("sales.xlsx");
+        #endregion
+
+        Assert.True((await Workbook.OpenAsync("sales.xlsx")).IsSuccess(out Workbook? again));
+        Assert.True(again.Sheets[0].ReadChart(chart).IsSuccess(out ChartDetails? changed));
+        Assert.Equal("Sales 2026", changed.Title);
+        Assert.Equal([ChartType.Line], changed.Types);
+    }
+
+    [Fact]
+    public async Task Tracing_formulas_and_keeping_only_values()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Budget").IsSuccess(out Worksheet? budget));
+        budget["B2"] = 1200;
+        budget["B3"] = 800;
+        budget["B4"] = Cell.FromFormula("SUM(B2:B3)");
+        budget["B6"] = Cell.FromFormula("B4*1.25");
+        await book.RecalculateAsync();
+
+        #region example: trace-values
+        foreach (SheetRange range in budget.Precedents("B6", direct: false))
+        {
+            Console.WriteLine(range);                         // Budget!B4, then Budget!B2:B3
+        }
+
+        foreach (FoundCell cell in budget.Dependents("B2", direct: false))
+        {
+            Console.WriteLine($"{cell.Sheet.Name}!{cell.Cell}");  // B4, B6
+        }
+
+        // A copy to send on: the numbers stay, the formulas go (Paste Values).
+        int replaced = book.ConvertToValues();
+        await book.SaveAsync("budget-values.xlsx");
+        #endregion
+
+        Assert.Equal(2, replaced);
+        Assert.Null(budget["B6"].Formula);
+        Assert.Equal((CellValue)2500, budget["B6"].Value);
+    }
+
+    [Fact]
+    public void Filling_series_and_adding_subtotals()
+    {
+        Workbook book = Workbook.Create();
+        book.Culture = CultureInfo.GetCultureInfo("en-US");
+        Assert.True(book.AddSheet("Sales").IsSuccess(out Worksheet? sheet));
+
+        #region example: fill-subtotal
+        sheet["A1"] = "Month";
+        sheet["B1"] = "Region";
+        sheet["C1"] = "Sales";
+        sheet["A2"] = "Jan";                                  // Jan, Feb, Mar … in Workbook.Culture's language
+        sheet["C2"] = 100;
+        sheet["C3"] = 120;
+        sheet.AutoFill("A2", "A2:A7");
+        sheet.AutoFill("C2:C3", "C2:C7");                     // 100, 120, 140 … the straight line through them
+        sheet["B2"] = "North";
+        sheet.AutoFill("B2", "B2:B4");                        // text without a number is copied
+        sheet["B5"] = "South";
+        sheet.AutoFill("B5", "B5:B7");
+
+        // Data, Subtotal: a total under each region, a grand total, and the outline to fold them.
+        Result<int> added = sheet.Subtotal("A1:C7", groupBy: 1, SubtotalFunction.Sum, totalColumns: [2]);
+        #endregion
+
+        Assert.True(added.IsSuccess(out int rows));
+        Assert.Equal(3, rows);
+        Assert.Equal("Jun", sheet["A8"].Value.ToString());
+        Assert.Equal("North Total", sheet["B5"].Value.ToString());
+        Assert.Equal("SUBTOTAL(9,C2:C4)", sheet["C5"].Formula);
+        Assert.Equal("Grand Total", sheet["B10"].Value.ToString());
+    }
+
+    [Fact]
+    public async Task Goal_seek_and_iterative_calculation()
+    {
+        #region example: goal-seek
+        Workbook book = Workbook.Create();
+
+        if (book.AddSheet("Loan").IsFailure(out _, out _, out Worksheet? loan) == true)
+        {
+            return;
+        }
+
+        loan["B1"] = 0.05;                                   // the yearly rate
+        loan["B2"] = Cell.FromFormula("PMT(B1/12,360,-200000)");
+
+        // What rate gives a payment of 1 200 a month? The rate stays in B1.
+        if ((await loan.GoalSeekAsync("B2", 1200, "B1")).IsSuccess(out double rate) == true)
+        {
+            Console.WriteLine($"{rate:P2}");                  // 6.01 %
+        }
+
+        // A circle (fee = 2 % of the total, which includes the fee) settles with iterative calculation.
+        book.Iteration = new IterativeCalculation(MaxIterations: 100, MaxChange: 0.001);
+        loan["D1"] = 1000;
+        loan["D2"] = Cell.FromFormula("D3*0.02");
+        loan["D3"] = Cell.FromFormula("D1+D2");
+        await book.RecalculateAsync();                        // D3 is 1020.41
+        #endregion
+
+        Assert.Equal(0.0600699, rate, 1e-5);
+        Assert.True(loan["D3"].Value.TryGetNumber(out double total));
+        Assert.Equal(1020.408, total, 0.01);
+    }
+
+    [Fact]
+    public async Task Changing_the_rules_and_pivot_tables_of_a_file()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Sales").IsSuccess(out Worksheet? source));
+        source["A1"] = "Region";
+        source["B1"] = "Item";
+        source["C1"] = "Amount";
+        string[] regions = ["North", "North", "South"];
+
+        for (int row = 0; row < 3; row++)
+        {
+            source[row + 1, 0] = regions[row];
+            source[row + 1, 1] = "A" + row;
+            source[row + 1, 2] = (row + 1) * 10;
+        }
+
+        source.AddConditionalFormat("C2:C4", ConditionalFormat.WhenCell(ComparisonOperator.GreaterThan, 5, new Style { Bold = true }));
+        source.AddDataValidation("D2:D4", DataValidation.List("Yes", "No"));
+        Assert.True(source.AddPivotTable(new PivotTable("ByRegion", "Sales!A1:C4") { Rows = ["Region"], Values = [new PivotValue("Amount")] }, "F1").IsSuccess(out _, out _));
+        await template.SaveAsync("sales.xlsx");
+
+        #region example: rules-pivots
+        Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+        if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        Worksheet sheet = book.Sheets[0];
+
+        // The file's own rules, by their place in the lists, keep what they do not change.
+        sheet.SetConditionalFormatFormulas(0, "20");
+        sheet.SetConditionalFormatRange(0, "C2:C100");
+        sheet.SetDataValidationFormulas(0, "\"Yes,No,Maybe\"");
+
+        // A pivot table as a PivotTable: move a field, and draw it again in its place.
+        if (book.ReadPivotTable("ByRegion").IsSuccess(out PivotTable? pivot) == true)
+        {
+            book.ReplacePivotTable("ByRegion", pivot with { Rows = ["Item"], Columns = ["Region"] });
+        }
+
+        await book.SaveAsync("sales.xlsx");
+        #endregion
+
+        Assert.True((await Workbook.OpenAsync("sales.xlsx")).IsSuccess(out Workbook? again));
+        Assert.Equal("C2:C100", again.Sheets[0].ConditionalFormats[0].Ranges);
+        Assert.Equal("\"Yes,No,Maybe\"", again.Sheets[0].DataValidations[0].Formula1);
+        Assert.True(again.ReadPivotTable("ByRegion").IsSuccess(out PivotTable? saved));
+        Assert.Equal(["Item"], saved.Rows);
+    }
+
+    [Fact]
+    public async Task Combination_charts_pictures_in_cells_and_html()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Sales").IsSuccess(out Worksheet? sales));
+
+        for (int row = 1; row <= 4; row++)
+        {
+            sales[row, 0] = "Q" + row;
+            sales[row, 1] = row * 10;
+            sales[row, 2] = row * 3;
+        }
+
+        Assert.True(sales.AddChart(new Chart(ChartType.Column) { Series = [new ChartSeries("Sales", "B2:B5", "A2:A5"), new ChartSeries("Margin", "C2:C5", "A2:A5")] }, "E2:L18").IsSuccess(out _, out _));
+        await template.SaveAsync("sales.xlsx");
+        Assert.True(Picture.FromBytes(DrawingTests.Png).IsSuccess(out Picture? logo));
+
+        #region example: combo-html
+        Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+        if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        Worksheet sheet = book.Sheets[0];
+        string chart = sheet.Drawings.First(drawing => drawing.Kind == DrawingKind.Chart).Name;
+
+        // Columns with a line: one series gets its own type (Change Series Chart Type).
+        sheet.SetChartSeriesType(chart, 1, ChartType.Line);
+
+        // Pictures placed in cells (logo: a Picture from Picture.FromFileAsync), also in a file whose own
+        // pictures in cells and dynamic arrays are read.
+        sheet["A7"] = Cell.FromPicture(logo);
+
+        // The cells as an HTML table with inline styles, for a page or an e-mail.
+        string table = sheet.ToHtml("A1:C5");
+        await using FileStream page = File.Create("sales.html");
+        await sheet.SaveAsHtmlAsync(page);
+        await book.SaveAsync("sales.xlsx");
+        #endregion
+
+        Assert.StartsWith("<table", table);
+        Assert.True((await Workbook.OpenAsync("sales.xlsx")).IsSuccess(out Workbook? again));
+        Assert.True(again.Sheets[0].ReadChart(chart).IsSuccess(out ChartDetails? details));
+        Assert.Equal([ChartType.Column, ChartType.Line], details.Types);
+        Assert.NotNull(again.Sheets[0]["A7"].Picture);
+    }
+
+    [Fact]
+    public async Task Changing_sparklines_and_splitting_the_window()
+    {
+        Workbook template = Workbook.Create();
+        Assert.True(template.AddSheet("Sales").IsSuccess(out Worksheet? sales));
+
+        for (int row = 1; row <= 3; row++)
+        {
+            for (int month = 1; month <= 12; month++)
+            {
+                sales[row, month] = (row * month) % 7;
+            }
+        }
+
+        Assert.True(sales.AddSparklines(new Sparklines(SparklineType.Line, "B2:M4"), "N2:N4").IsSuccess(out _, out _));
+        Assert.True(sales.AddSparklines(new Sparklines(SparklineType.Column, "B2:M4"), "O2:O4").IsSuccess(out _, out _));
+        await template.SaveAsync("sales.xlsx");
+
+        #region example: sparklines-panes
+        Result<Workbook> opened = await Workbook.OpenAsync("sales.xlsx");
+
+        if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        Worksheet sheet = book.Sheets[0];
+
+        // The file's sparkline groups: settings, cells and data.
+        SparklineGroupInfo trend = sheet.SparklineGroups[0];
+        Console.WriteLine($"{trend.Sparklines.Type} over {trend.Sparklines.Data} in {trend.Location}");
+
+        // Change a group with `with`: colour, high point, other data (the sparklines follow its rows).
+        sheet.SetSparklines(0, trend.Sparklines with { Color = "#00B050", ShowHigh = true, Data = "B2:G4" });
+
+        // Move a group to other cells, or take one away.
+        sheet.SetSparklines(1, sheet.SparklineGroups[1].Sparklines, "P2:P4");
+        sheet.RemoveSparklines(1);
+
+        // Split the window after two rows and one column (View, Split); FreezePanes unfreezes it.
+        sheet.SplitPanes(2, 1);
+        await book.SaveAsync("sales.xlsx");
+        #endregion
+
+        Assert.True((await Workbook.OpenAsync("sales.xlsx")).IsSuccess(out Workbook? again));
+        SparklineGroupInfo saved = Assert.Single(again.Sheets[0].SparklineGroups);
+        Assert.Equal("#00B050", saved.Sparklines.Color);
+        Assert.Equal("Sales!B2:G4", saved.Sparklines.Data);
+        Assert.Equal(2, again.Sheets[0].SplitRows);
+        Assert.Equal(1, again.Sheets[0].SplitColumns);
+    }
+
+    [Fact]
+    public async Task Document_properties()
+    {
+        Workbook template = Workbook.Create();
+        template.AddSheet("Budget");
+        template.Properties.Author = "Finance";
+        template.Properties.SetCustom("Department", "Sales");
+        await template.SaveAsync("budget.xlsx");
+
+        #region example: document-properties
+        Result<Workbook> opened = await Workbook.OpenAsync("budget.xlsx");
+
+        if (opened.IsFailure(out _, out _, out Workbook? book) == true)
+        {
+            return;
+        }
+
+        // What File, Info shows: title, author, company, dates.
+        DocumentProperties properties = book.Properties;
+        Console.WriteLine($"{properties.Title} by {properties.Author}, saved {properties.Modified:yyyy-MM-dd}");
+
+        properties.Title = "Budget 2027";
+        properties.Company = "Example AB";
+        properties.Modified = DateTimeOffset.UtcNow;
+
+        // Custom properties: text, a number, TRUE or FALSE, or a date.
+        properties.SetCustom("Version", 3);
+        properties.SetCustom("Approved", true);
+        properties.SetCustom("Due", new DateTime(2027, 1, 31));
+        properties.RemoveCustom("Department");
+
+        // Only what changed is written; the rest of the file's properties stays.
+        await book.SaveAsync("budget.xlsx");
+
+        // The streaming reader and writer have them too.
+        Result<XlsxReader> reading = await XlsxReader.OpenAsync("budget.xlsx");
+
+        if (reading.IsSuccess(out XlsxReader? reader) == true)
+        {
+            await using (reader)
+            {
+                DocumentProperties read = await reader.GetPropertiesAsync();
+                Console.WriteLine(string.Join(", ", read.Custom.Select(custom => custom.Name)));
+            }
+        }
+        #endregion
+
+        Assert.True((await Workbook.OpenAsync("budget.xlsx")).IsSuccess(out Workbook? again));
+        Assert.Equal("Budget 2027", again.Properties.Title);
+        Assert.Equal("Finance", again.Properties.Author);
+        Assert.Equal(["Version", "Approved", "Due"], again.Properties.Custom.Select(custom => custom.Name));
+    }
+
+    [Fact]
     public async Task Renaming_and_removing_sheets()
     {
         await CreateBudgetAsync("budget.xlsx");

@@ -28,12 +28,23 @@ dotnet run --project tools/Avig.Kalkyl.FontGen
 
 # README-galleriet: skriver arbetsböckerna till artifacts/gallery och, med Excel, bilderna
 dotnet run --project samples/Avig.Kalkyl.Samples
+
+# Exempelsamlingen: ett exempel per funktion, README:erna och, med Excel, bilderna
+dotnet run --project samples/Avig.Kalkyl.Features
 ```
 
 `samples/Avig.Kalkyl.Samples` är README:ns galleri: en fil per arbetsbok, bara publikt API.
 Programmet tar bilderna i `docs/images/gallery` med Excel 365 via COM (`ExcelRenderer`) och
 skriver om PNG:n under 300 KB (`PngOptimizer`). Titta på varje bild efter en ändring.
 `GalleryTests` schemavaliderar och räknar om varje arbetsbok; ExcelCheck skriver dem som fil 19–26.
+
+`samples/Avig.Kalkyl.Features` har ett körbart exempel per funktion, en mapp per exempel (`NN-namn/Sample.cs`, en
+`FeatureSample`). Koden mellan `#region sample` och `#endregion` är den som README:n visar; programmet kör exemplet i
+`artifacts/features/NN-namn`, skriver mappens README.md (beskrivning, kod, utskrift, bild) och listan i samlingens
+README.md, och tar `result.png` med samma renderare som galleriet. Skriv aldrig README:erna för hand: ändra
+`Sample.cs` och kör programmet. `FeatureSampleTests` failar när en README inte är vad exemplet ger, när en bild
+saknas och när en fil som exemplet sparar inte klarar schemavalidatorn. En ny funktion ska få ett exempel. Excel här
+är svenskt, så bilderna visar svenska tal och namn; använd neutrala format (`yyyy-mm-dd`).
 
 `tests/Avig.Kalkyl.Compatibility` läser riktiga arbetsböcker från Excel-handledningar
 (hämtas med `download.ps1`, committas inte) med Avig.Kalkyl och ExcelDataReader, ClosedXML,
@@ -58,7 +69,8 @@ vara verifierat genom sabotage (tabellen i README:n).
   `Ooxml` är tunna omslag kring paketlagret. Ett fel där rättas i
   Avig.OpenXml, och då ska både Kalkyls och Ords tester köras. Paketet är 0.x i
   `G:\LocalNugetRepo` (se `nuget.config`) tills det släpps med Kalkyl 1.0.0; det måste ligga på
-  nuget.org innan en tagg pushas, eftersom publiceringsflödet inte når G:\.
+  nuget.org innan en tagg pushas, eftersom publiceringsflödet inte når G:\. Krypteringen
+  (`Avig.OpenXml.Encryption`: `PackageEncryption`, `CompoundFile`) ligger där från 0.4.0.
 - **0-baserat överallt** i det publika API:t. Excels adresser (C2) bara i `CellAddress.Parse`,
   `ToString` och i felmeddelanden, som alltid ska ange båda: "cell B2 (row 1, column 1)".
 - **Förväntade fel är `Result`**, inte undantag: fel format, saknad fil, ogiltigt bladnamn.
@@ -180,19 +192,88 @@ vara verifierat genom sabotage (tabellen i README:n).
   mot Excels AutoFit via COM, `AutoFitTests`). Sammanslagningar ligger i `MergeSet` (båda skrivarna, filens läses in
   och skrivs om när de ändrats). `CopySheet` och `CopyRange` (`WorksheetCopy.cs`) kopierar modellen; från en öppnad
   fil tar kopian bladdelens egna element (`CopiedElements`, med namnbyten och flyttar efter kopieringen) och lokala
-  namn (`CopiedNames`), och vägrar det som inte kan kopieras (`CopyBlocker`). CSV finns i `WorksheetCsv.cs`; ett fält
+  namn (`CopiedNames`), och vägrar det som inte kan kopieras (`CopyBlocker`). Filens ritning och tabeller kopieras när
+  boken sparas (`CopySheetPartsAsync`): ritningen med sina diagram och deras delar under nya namn
+  (`DrawingPackage.CopyTreeAsync`; bilderna delas), diagrammens serier till kopians blad och ankarna med flyttarna före
+  och efter kopieringen; tabellerna med kopians namn (`CopiedTables`, `Namn_2`, också i kopians formler) och nytt id;
+  länkarna till webbsidor med egna relationer. CSV finns i `WorksheetCsv.cs`; ett fält
   som börjar med = blir aldrig en formel, och fält och rader som inte får plats avvisas medan de läses. `Sort` och
-  `Filter` (`WorksheetSort.cs`) följer Excels ordning och dolda rader (facit i `SortFilterTests`).
+  `Filter` (`WorksheetSort.cs`) följer Excels ordning och dolda rader (facit i `SortFilterTests`). En sortering sparas
+  som en flytt i `StructureChanges` med radordningen (`FormulaMover.Change.Sorted`, Count 0, så att formler, områden,
+  verifiering och villkorsstyrd formatering står kvar som i Excel); bara det som sitter på en cell följer
+  (`FormulaMover.SortCell`): filens anteckningar och VML-rutor, trådar och länkar.
 
 - **Kommentarer, arbetsboksskydd och kryptering.** Trådade kommentarer skrivs av `ThreadedCommentsXml`: en
   threadedComments-del per blad, en personlista och en anteckning per tråd med författaren `tc={id}` (som Excel);
   läses in i `LoadedComments`, och de nya läggs i filens egna delar. `WorkbookProtection` blir `workbookProtection`
-  med samma SHA-512-hash som bladskyddet. `Workbook.Password` krypterar med `AgileEncryption` i en `CompoundFile`
-  (version 3, med DIFAT för stora filer); en krypterad fil öppnas genom `OpenBytesAsync`, så det dekrypterade paketet
+  med samma SHA-512-hash som bladskyddet. `Workbook.Password` och `XlsxWriter.Password` krypterar med Avig.OpenXmls
+  `PackageEncryption` (Agile, som Excel 365; skrivaren samlar paketet i `DeferredStream` tills `CompleteAsync`); en
+  krypterad fil, också Excel 2007:s Standard-kryptering, öppnas genom `OpenBytesAsync`, så det dekrypterade paketet
   går samma väg (strikt zip, gränser) som en vanlig fil. CFB-läsaren tål kedjor som loopar och pekar fel
   (`EncryptionTests`). Facit för allt detta är Excel 365 via COM.
 
-- **Dynamiska matriser.** `Cell.Dynamic` skiljer en dynamisk formel (från `Cell.FromFormula`, eller
+- **Dataverifiering, formaterad text, formatmallar, tema och delade strängar.** `DataValidation` skrivs av
+  `DataValidationXml` som Excel (standardvärdena utelämnade, `showDropDown="1"` döljer pilen); filens regler först,
+  sedan modellens, i ett element. `RichText` ligger i `Cell.RichText` och skrivs som inline-text med `<r>`
+  (`RichTextXml`): en formaterad bit får hela typsnittet, cellens sammanslaget, som Excel; en bit ur en fil behåller sin
+  `<rPr>` (`RichTextRun.Source`) så länge formateringen är oförändrad, så att temafärger och typsnittsfamilj följer
+  med när cellen flyttas. `Style`-färger tar temafärgernas namn (`ThemeColors`, skrivs `theme="N"`, läses utan tint);
+  diagram och färgskalor tar bara `#RRGGBB` (`Style.NormalizeHexColor`). `NamedStyle` (Excels egna med `builtinId`,
+  typsnitt och fyllning i `Style`, kantlinjer och tonade fyllningar som Excels XML) går via `StyleRegistry.Named`: en
+  öppnad fils egen mall med samma `builtinId` eller namn används, annars skrivs `cellStyleXfs`, `borders` och
+  `cellStyles` till; cellens egna egenskaper vinner. `Workbook.Theme` läses ur temadelen (`ThemeXml`) och skrivs ny
+  (ny bok) eller in i filens del; då tas `defaultThemeVersion` bort, annars visar Excel sitt inbyggda tema. Tabeller
+  ändras med `ResizeTable`, `AddTableRow` och `RemoveTable` (`WorksheetTables.cs`); filens tabelldelar skrivs om vid
+  sparning (`TableXml.ApplyChange`, `EditedTables`), en borttagen tabell lämnas ute med relationen
+  (`RemovedTables`, `ActiveContentRemoval.WithoutRelationships`) och formler och namn får cellerna
+  (`StructuredReferences.ToRanges`, som Excels Konvertera till område). Nya filer, från båda skrivarna, har delade
+  strängar (`SharedStringTable`, med tak); en öppnad fil behåller sin tabell och nya texter skrivs i cellen. Facit är
+  Excel 365 via COM för alltihop (testerna `DataValidationTests`, `RichTextTests`, `NamedStyleTests`,
+  `TableChangeTests`, `SharedStringTests`).
+
+- **Kantlinjer, namn, borttagning, filens ritning och bilder i celler.** `CellBorder`, mönster, genomstrykning,
+  indrag, rotation och krympning skrivs av `StyleRegistry` (kantlinjer och mönster som rå XML i `borders`/`fills`,
+  som Excel) och läses av `StyleTable`. `Workbook.DefineName`/`RemoveName` (`WorkbookNames.cs`) ändrar modellens
+  namnlista; saveren skriver de ändrade namnen därifrån (`ChangedNameElements`) och hoppar över filens borttagna
+  (`ReplacesFileName`). Att ta bort filens poster (`WorksheetRemove.cs`: anteckningar, trådar, länkar, regler,
+  verifiering) och att flytta eller ta bort filens bilder och diagram (`WorksheetDrawings.cs`) sparas som flyttar
+  med `Count` 0 i `StructureChanges` (`FormulaMover.Change.Cleared` och `DrawingEdit`), så att de tillämpas i tur och
+  ordning med infoga/ta bort när filens delar skrivs (`StructureXml.MoveRanges`, `TryMoveCell`, `MoveDrawing`);
+  listorna räknas fram ur filen med samma flyttar (`FileElements`, `TryGetFileDrawing`). Bilder i celler
+  (`Cell.FromPicture`, `Cell.Picture` delar fält med `RichText`) skrivs av `CellPictureTable` som rich values
+  (`_localImage`, `vm`, `XLRICHVALUE` i `metadata.xml` bredvid `XLDAPR`); en öppnad fil med egen metadatadel tar inga.
+  Facit är Excel 365 via COM; för bilder i celler Excels läsning och omsparning (COM kan inte placera en bild i en
+  cell här).
+- **Hitta och ersätt, kryssrutor, typade listor i dokumentmodellen och filens diagram.** `WorksheetFind.cs` söker i
+  formelfältets text (filens engelska form, `FormulaBarText`), i visade värden (`DisplayText`), anteckningar och trådar;
+  `Replace` planerar alla ändringar först (`PlanReplace`) och gör inga om en formel blir ogiltig, och en konstant läses
+  in igen som i CSV (`CsvCell`) men blir aldrig en formel. En `*` matchar så lite som möjligt utom sist, som Excels
+  Ersätt. Kryssrutor är `Style.Checkbox`: ett `xf` med `xfpb:xfComplement` som pekar via `FeaturePropertyBags` på en
+  Checkbox-kedja; i en öppnad fil används filens kedja, läggs till i dess del eller skrivs en ny del. Typade listor i
+  dokumentmodellen ligger i `KalkylDocumentMapping.cs` (samma `MappedRow` och rubrikmatchning som strömläsaren;
+  `ReadTable` matchar på tabellens kolumnnamn). Filens diagram ändras med `ChartEdit` (`ChartParts`): ändringen sparas
+  som en flytt med `Count` 0 i `StructureChanges` och görs i tur och ordning med infoga/ta bort i `StructureXml.MoveChart`
+  när diagramdelen skrivs, så att en referens som satts här bara flyttas av det som kommer efter. Facit är Excel 365 via
+  COM för alltihop (`FindReplaceTests`, `CheckboxTests`, `ChartEditTests`).
+- **Spårning, autofyll, delsummor, målsökning, iteration, regler, pivottabeller, diagram, bilder och HTML.** `Precedents`
+  och `Dependents` (`WorksheetTrace.cs`) bygger formelgrafen med `Recalculator.Graph` utan att räkna. `ConvertToValues`
+  (`WorksheetValues.cs`) gör spill till värden. `AutoFill` (`WorksheetFill.cs`) delar exemplen i löpningar som Excel
+  (tal: minsta kvadrat, datum: månader eller dagar, text med tal sist, namnlistor ur `Workbook.Culture`, tre första
+  bokstäverna som förkortning). `Subtotal` (`WorksheetSubtotal.cs`) infogar rader med `InsertRows`, grupperar och sätter
+  `SummaryRowsBelow` (outlinePr). `Workbook.Iteration` (`IterativeCalculation`, calcPr) räknar cirklar i varv i
+  `Recalculator.Iterate`; `InCircles` ser till att de räknas i varje omräkning. `GoalSeekAsync` är sekantmetoden med
+  omräkning. Trimreferenser är `ReferenceToken.Trim`; parsern gör om dem (och `_xlfn._TRO_…`) till TRIMRANGE, och
+  `FormulaFile` skriver `_xlfn._TRO_…`. Filens regler ändras med `RuleEdit` (prioritet för villkorsstyrd formatering,
+  x14-tvillingen via id; celler för verifiering) som flyttar med `Count` 0 i `StructureChanges`, och
+  `StructureXml.MoveSheetElement` gör dem i tur och ordning. `ReplacePivotTable` (`WorkbookPivots.cs`) tar bort filens
+  pivotdel med `RemovedPivotRelationships` (åtkomstanalysen) och lägger till en modelltabell på samma plats.
+  Diagramtyperna (`ChartParts.SetType`, `SetSeriesType`, `BuildGroup`) slår ihop grupper, skapar och tar bort axlar.
+  Filens bilder i celler läses av `FileCellPictures`; finns bara XLDAPR och XLRICHVALUE skriver saveren om metadata och
+  rich data när nya bilder läggs till. `ToHtml` (`WorksheetHtml.cs`) kodar text själv (inget System.Net). SUBTOTAL/AGGREGATE hoppar
+  över dolda rader via `Worksheet.IsRowFiltered` (modellens filter, filens autoFilter-område eller en tabell), och
+  `StructureXml` flyttar inte en länks location, som Excel. Filens gnistlinjer ändras med `SparklineEdit` (gruppens plats bland bladets `sparklineGroup`, bara det som skiljer skrivs) i samma flöde; `SplitPanes` skriver en `pane` utan state med avståndet i twips (`WorksheetPanes.cs`). Dokumentegenskaperna (`DocumentProperties`) läses och skrivs av `DocumentPropertiesXml`: en fils del ändras bara i de fält som skiljer från det som lästes (`LoadedProperties`), och en ny del får relation från paketet och innehållstyp. Facit är
+  Excel 365 via COM (`TraceAndValuesTests`, `AutoFillTests`, `SubtotalTests`, `IterationAndGoalSeekTests`,
+  `ModernFunctionsTests`, `RuleEditTests`, `PivotEditTests`, `ChartEditTests`, `CellPictureTests`).- **Dynamiska matriser.** `Cell.Dynamic` skiljer en dynamisk formel (från `Cell.FromFormula`, eller
   med `cm` som pekar på XLDAPR i metadata.xml, `DynamicArrayMetadata`) från en äldre. Omräkningen
   spiller en matris in i "spökceller" (`CellEntry.SpillAnchor`, `Worksheet.Spills`), ger `#SPILL!`
   när något är i vägen och räknar om allt en gång till när ett spill flyttas. Saveren skriver

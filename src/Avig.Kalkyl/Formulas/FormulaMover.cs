@@ -10,9 +10,85 @@ namespace Avig.Kalkyl.Formulas;
 /// </summary>
 internal static class FormulaMover
 {
+    /// <summary>What a <see cref="Change.Cleared"/> takes away from the file's sheet part.</summary>
+    internal enum ClearKind
+    {
+        None,
+        ConditionalFormats,
+        DataValidation,
+        Notes,
+        Hyperlinks,
+    }
+
+    /// <summary>The ranges left of <paramref name="range"/> after <paramref name="removed"/> is taken out: none, itself, or up to four pieces around the hole.</summary>
+    public static List<CellRange> Subtract(CellRange range, CellRange removed)
+    {
+        if (removed.First.Row > range.Last.Row || removed.Last.Row < range.First.Row || removed.First.Column > range.Last.Column || removed.Last.Column < range.First.Column)
+        {
+            return [range];
+        }
+
+        List<CellRange> pieces = [];
+        int top = Math.Max(range.First.Row, removed.First.Row);
+        int bottom = Math.Min(range.Last.Row, removed.Last.Row);
+
+        if (range.First.Row < removed.First.Row)
+        {
+            pieces.Add(new CellRange(range.First, new CellAddress(removed.First.Row - 1, range.Last.Column)));
+        }
+
+        if (range.First.Column < removed.First.Column)
+        {
+            pieces.Add(new CellRange(new CellAddress(top, range.First.Column), new CellAddress(bottom, removed.First.Column - 1)));
+        }
+
+        if (range.Last.Column > removed.Last.Column)
+        {
+            pieces.Add(new CellRange(new CellAddress(top, removed.Last.Column + 1), new CellAddress(bottom, range.Last.Column)));
+        }
+
+        if (range.Last.Row > removed.Last.Row)
+        {
+            pieces.Add(new CellRange(new CellAddress(removed.Last.Row + 1, range.First.Column), range.Last));
+        }
+
+        return pieces;
+    }
+
     /// <summary>A change of the rows (or columns) of a sheet: <paramref name="Count"/> inserted at <paramref name="At"/>, or deleted from it when negative.</summary>
     internal readonly record struct Change(string Sheet, bool Rows, int At, int Count)
     {
+        /// <summary>
+        /// For a sort (Count 0, which moves no reference): where each row of <see cref="Within"/>
+        /// went. Only what sits on a cell (notes, comments, links) follows; formulas, ranges,
+        /// validation and conditional formats stay, as in Excel.
+        /// </summary>
+        public IReadOnlyDictionary<int, int>? Sorted { get; init; }
+
+        /// <summary>The sorted range of a sort.</summary>
+        public CellRange Within { get; init; }
+
+        /// <summary>
+        /// For something taken away (Count 0, which moves no reference): the range, and what of the
+        /// file's goes there (conditional formats, data validation, notes and threads, links).
+        /// </summary>
+        public (CellRange Range, ClearKind Kind)? Cleared { get; init; }
+
+        /// <summary>
+        /// For a picture, chart or shape of the file moved or taken away (Count 0): its name, and the
+        /// cells it now covers, or null when it goes.
+        /// </summary>
+        public (string Name, CellRange? Area)? DrawingEdit { get; init; }
+
+        /// <summary>For a chart of the file changed (Count 0): the change, made to its part in turn with the others.</summary>
+        public Internal.ChartEdit? ChartEdit { get; init; }
+
+        /// <summary>For a conditional format or data validation of the file changed or taken away (Count 0): the change, made in turn with the others.</summary>
+        public Internal.RuleEdit? RuleEdit { get; init; }
+
+        /// <summary>For a sparkline group of the file changed or taken away (Count 0): the change, made in turn with the others.</summary>
+        public Internal.SparklineEdit? SparklineEdit { get; init; }
+
         public int Limit
         {
             get
@@ -240,6 +316,17 @@ internal static class FormulaMover
         }
 
         return true;
+    }
+
+    /// <summary>Where a cell went in a sort; the same cell when the change is not one or the cell is outside the sorted range.</summary>
+    public static CellAddress SortCell(CellAddress cell, Change change)
+    {
+        if (change.Sorted is not null && change.Within.Contains(cell) == true && change.Sorted.TryGetValue(cell.Row, out int row) == true)
+        {
+            return new CellAddress(row, cell.Column);
+        }
+
+        return cell;
     }
 
     /// <summary>A cell after the change, or false when it is deleted.</summary>

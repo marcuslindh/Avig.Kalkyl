@@ -252,6 +252,11 @@ internal sealed class FormulaParser
                     return new FunctionNode("ANCHORARRAY", [new ReferenceNode(token.Reference!)]);
                 }
 
+                if (token.Reference!.Trim != ReferenceTrim.None)
+                {
+                    return Trimmed(new ReferenceNode(token.Reference with { Trim = ReferenceTrim.None }), token.Reference.Trim);
+                }
+
                 return new ReferenceNode(token.Reference!);
 
             case TokenKind.Name:
@@ -294,8 +299,37 @@ internal sealed class FormulaParser
     private FunctionNode ParseFunction(Token name)
     {
         Expect(TokenKind.OpenParen, "(");
+        string normalized = NormalizeName(name.Text);
+        List<Node> arguments = ParseArguments();
 
-        return new FunctionNode(NormalizeName(name.Text), ParseArguments());
+        // A trim reference is stored in a file as _xlfn._TRO_ALL(A1:A100) and the like.
+        ReferenceTrim trim = normalized switch
+        {
+            "_TRO_ALL" => ReferenceTrim.All,
+            "_TRO_LEADING" => ReferenceTrim.Leading,
+            "_TRO_TRAILING" => ReferenceTrim.Trailing,
+            _ => ReferenceTrim.None,
+        };
+
+        if (trim != ReferenceTrim.None && arguments.Count == 1)
+        {
+            return Trimmed(arguments[0], trim);
+        }
+
+        return new FunctionNode(normalized, arguments);
+    }
+
+    /// <summary>A trim reference as the TRIMRANGE call it is: 1 trims the start, 2 the end, 3 both, of the rows and the columns.</summary>
+    private static FunctionNode Trimmed(Node range, ReferenceTrim trim)
+    {
+        double how = trim switch
+        {
+            ReferenceTrim.Leading => 1,
+            ReferenceTrim.Trailing => 2,
+            _ => 3,
+        };
+
+        return new FunctionNode("TRIMRANGE", [range, new LiteralNode(Value.FromNumber(how)), new LiteralNode(Value.FromNumber(how))]);
     }
 
     /// <summary>The arguments after an opening parenthesis, up to and with the closing one.</summary>

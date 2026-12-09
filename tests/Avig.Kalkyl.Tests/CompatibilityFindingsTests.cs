@@ -33,7 +33,7 @@ public class CompatibilityFindingsTests
             await sheet.WriteRowAsync(["first\nsecond"]);
         });
 
-        string xml = TestFiles.ReadPart(file, "xl/worksheets/sheet1.xml");
+        string xml = TestFiles.ReadPart(file, "xl/sharedStrings.xml");
 
         Assert.Contains("first\nsecond", xml, StringComparison.Ordinal);
         Assert.DoesNotContain("first\r\nsecond", xml, StringComparison.Ordinal);

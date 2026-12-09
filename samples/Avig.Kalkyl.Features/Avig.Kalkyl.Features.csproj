@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- One small, runnable sample per feature of the library, each in a folder of its own with a
+       README (text, code and Excel's picture of the result) that the program writes. Not packed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- Some samples show what a wrong formula gives. -->
+    <NoWarn>$(NoWarn);KALK010;KALK011;KALK012</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Avig.Kalkyl\Avig.Kalkyl.csproj" />
+    <!-- The generator for the [KalkylRow] types. -->
+    <ProjectReference Include="..\..\src\Avig.Kalkyl.Generators\Avig.Kalkyl.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Excel's pictures: the gallery's renderer. -->
+    <Compile Include="..\Avig.Kalkyl.Samples\ExcelRenderer.cs" Link="Rendering\ExcelRenderer.cs" />
+    <Compile Include="..\Avig.Kalkyl.Samples\MessageFilter.cs" Link="Rendering\MessageFilter.cs" />
+    <Compile Include="..\Avig.Kalkyl.Samples\PngOptimizer.cs" Link="Rendering\PngOptimizer.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="**\README.md" />
+    <None Remove="**\result.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="System.Globalization" />
+    <Using Include="Avig" />
+    <Using Include="Avig.Kalkyl" />
+    <Using Include="Avig.OpenXml.Drawing" />
+  </ItemGroup>
+
+</Project>

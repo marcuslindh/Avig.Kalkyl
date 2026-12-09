@@ -396,7 +396,7 @@ public sealed class ConditionalFormat
         ArgumentNullException.ThrowIfNull(color, name);
 
         // Style checks colours the same way; reusing it keeps one rule for what a colour is.
-        return new Style { FontColor = color }.FontColor!;
+        return Style.NormalizeHexColor(color, name);
     }
 
     private static string Number(double value)

@@ -170,7 +170,7 @@ internal static class ConditionalFormatXml
         await xml.WriteEndElementAsync();
     }
 
-    private static string TypeName(ConditionalFormat format)
+    internal static string TypeName(ConditionalFormat format)
     {
         return format.Kind switch
         {

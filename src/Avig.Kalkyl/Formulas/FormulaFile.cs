@@ -32,7 +32,7 @@ internal static class FormulaFile
         "QUERYSTRING", "RANDARRAY", "RANK.AVG", "RANK.EQ", "REDUCE", "REGEXEXTRACT", "REGEXREPLACE",
         "REGEXTEST", "RRI", "SCAN", "SEC", "SECH", "SEQUENCE", "SHEET", "SHEETS", "SKEW.P", "SORT", "SORTBY",
         "STDEV.P", "STDEV.S", "STOCKHISTORY", "SWITCH", "T.DIST", "T.DIST.2T", "T.DIST.RT", "T.INV", "T.INV.2T",
-        "T.TEST", "TAKE", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TOCOL", "TOROW", "UNICHAR",
+        "T.TEST", "TAKE", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TOCOL", "TOROW", "TRIMRANGE", "UNICHAR",
         "UNICODE", "UNIQUE", "VALUETOTEXT", "VAR.P", "VAR.S", "VSTACK", "WEBSERVICE", "WEIBULL.DIST",
         "WORKDAY.INTL", "WRAPCOLS", "WRAPROWS", "XLOOKUP", "XMATCH", "XOR", "Z.TEST",
     };
@@ -78,6 +78,16 @@ internal static class FormulaFile
 
                 case TokenKind.Name:
                     replacement = NameText(token.Text, locals, isDefinedName);
+
+                    break;
+
+                case TokenKind.Reference when token.Reference is { Trim: not ReferenceTrim.None } trimmed:
+                    replacement = trimmed.Trim switch
+                    {
+                        ReferenceTrim.Leading => "_xlfn._TRO_LEADING(",
+                        ReferenceTrim.Trailing => "_xlfn._TRO_TRAILING(",
+                        _ => "_xlfn._TRO_ALL(",
+                    } + (trimmed with { Trim = ReferenceTrim.None }).Format() + ")";
 
                     break;
 
@@ -133,6 +143,12 @@ internal static class FormulaFile
             }
 
             if (current is '#' or '[')
+            {
+                return true;
+            }
+
+            // A trim reference: A1:.A9, A1.:A9.
+            if (current == ':' && ((index > 0 && formula[index - 1] == '.') || (index + 1 < formula.Length && formula[index + 1] == '.')))
             {
                 return true;
             }

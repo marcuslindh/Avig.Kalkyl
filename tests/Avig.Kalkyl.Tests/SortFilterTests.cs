@@ -85,6 +85,59 @@ public class SortFilterTests
         Assert.Equal((CellValue)20, sheet["B1"].Value);
     }
 
+    /// <summary>
+    /// The answer key is Excel's own sort of the same range (Range.Sort via COM): the note and the link
+    /// went with their rows, the data validation and the conditional format stayed on their cells, and
+    /// the fill went with its cell. The file's own notes, threads and links follow here too.
+    /// </summary>
+    [Fact]
+    public async Task The_files_notes_threads_and_links_go_with_their_rows()
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("S").IsSuccess(out Worksheet? sheet));
+        sheet["A1"] = "Name";
+        sheet["B1"] = "Value";
+        sheet["A2"] = "c";
+        sheet["B2"] = 3;
+        sheet["A3"] = "a";
+        sheet["B3"] = 1;
+        sheet["A4"] = "b";
+        sheet["B4"] = 2;
+        Assert.True(sheet.AddNote("B2", new Note("note on c")).IsSuccess(out _, out _));
+        Assert.True(sheet.AddComment("A4", new Comment("Reviewer", "thread on b")).IsSuccess(out _, out _));
+        sheet.AddHyperlink("A3", Hyperlink.ToUrl("https://example.com/a"));
+        sheet.AddDataValidation("B4", DataValidation.Between(ValidationType.WholeNumber, 0, 9));
+        sheet.AddConditionalFormat("A2", ConditionalFormat.WhenCell(ComparisonOperator.Equal, "\"c\"", new Style { Background = "#FF0000" }));
+        using MemoryStream first = new();
+        await book.SaveAsync(first);
+        first.Position = 0;
+
+        Assert.True((await Workbook.OpenAsync(first)).IsSuccess(out Workbook? opened));
+        Worksheet loaded = opened.Sheets[0];
+        Assert.True(loaded.Sort("A2:B4").IsSuccess(out _, out _));
+
+        Assert.Equal("B4", Assert.Single(loaded.Notes).Cell.ToString());
+        Assert.Equal("A3", Assert.Single(loaded.Comments).Cell.ToString());
+        using MemoryStream saved = new();
+        await opened.SaveAsync(saved);
+        saved.Position = 0;
+
+        Assert.Empty(TestFiles.Validate(saved));
+        string xml = TestFiles.ReadPart(saved, "xl/worksheets/sheet1.xml");
+        Assert.Matches("<hyperlink ref=\"A2\" r:id=\"rId\\d+\" />", xml);
+        Assert.Contains("sqref=\"B4\"", xml);
+        Assert.Contains("<conditionalFormatting sqref=\"A2\">", xml);
+        string comments = TestFiles.ReadPart(saved, "xl/comments1.xml");
+        Assert.Contains("<comment ref=\"B4\"", comments);
+        Assert.Contains("<comment ref=\"A3\"", comments);
+        Assert.Contains("ref=\"A3\"", TestFiles.ReadPart(saved, "xl/threadedComments/threadedComment1.xml"));
+        Assert.Contains("<x:Row>3</x:Row><x:Column>1</x:Column>", TestFiles.ReadPart(saved, "xl/drawings/vmlDrawing1.vml"));
+
+        Assert.True((await Workbook.OpenAsync(saved)).IsSuccess(out Workbook? again));
+        Assert.Equal("B4", again.Sheets[0].Notes.Single().Cell.ToString());
+        Assert.Equal((CellValue)"a", again.Sheets[0]["A2"].Value);
+    }
+
     [Fact]
     public void Merged_cells_and_array_formulas_are_refused()
     {

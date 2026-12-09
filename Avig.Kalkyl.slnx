@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/samples/">
+    <Project Path="samples/Avig.Kalkyl.Features/Avig.Kalkyl.Features.csproj" />
     <Project Path="samples/Avig.Kalkyl.Samples/Avig.Kalkyl.Samples.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">

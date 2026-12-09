@@ -55,28 +55,45 @@ public sealed record Sparklines
     private readonly string highColor = "#D00000";
     private readonly string lowColor = "#D00000";
     private readonly double lineWeight = 0.75;
+    private readonly SparklineType type;
+    private readonly string data = string.Empty;
+    private readonly SheetReference reference;
 
     /// <summary>Creates a group of sparklines.</summary>
     /// <param name="type">Line, column or win/loss.</param>
     /// <param name="data">The values: <c>B2:M5</c>, or on another sheet <c>'Sales 2026'!B2:M5</c>. Each row (or column) is one sparkline.</param>
     public Sparklines(SparklineType type, string data)
     {
-        if (Enum.IsDefined(type) == false)
-        {
-            throw new ArgumentOutOfRangeException(nameof(type), type, "Not a sparkline type.");
-        }
-
-        ArgumentException.ThrowIfNullOrWhiteSpace(data);
         Type = type;
         Data = data;
-        Reference = SheetReference.Parse(data, nameof(data));
     }
 
     /// <summary>Line, column or win/loss.</summary>
-    public SparklineType Type { get; }
+    public SparklineType Type
+    {
+        get => type;
+        init
+        {
+            if (Enum.IsDefined(value) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(Type), value, "Not a sparkline type.");
+            }
 
-    /// <summary>The values, as given.</summary>
-    public string Data { get; }
+            type = value;
+        }
+    }
+
+    /// <summary>The values, as given: <c>B2:M5</c> or <c>'Sales 2026'!B2:M5</c>. Change it with <c>with</c> to give a group other data.</summary>
+    public string Data
+    {
+        get => data;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(Data));
+            reference = SheetReference.Parse(value, nameof(Data));
+            data = value;
+        }
+    }
 
     /// <summary>The colour of the line or the columns, as <c>#RRGGBB</c>.</summary>
     public string Color { get => color; init => color = DrawingValues.Color(value, nameof(Color)); }
@@ -156,5 +173,41 @@ public sealed record Sparklines
     /// <summary>A fixed end of the vertical axis for every sparkline in the group, or null.</summary>
     public double? Maximum { get; init; }
 
-    internal SheetReference Reference { get; }
+    internal SheetReference Reference => reference;
 }
+
+/// <summary>
+/// A sparkline group a sheet has, the file's own or one added, as <see cref="Worksheet.SparklineGroups"/>
+/// gives it: its settings and the sparkline of each cell.
+/// </summary>
+/// <param name="Sparklines">
+/// The type, colours and other settings, and as <see cref="Sparklines.Data"/> the block of cells all the
+/// sparklines show (the first one's data when they are not one block). A colour of the theme is read as
+/// the theme's colour with its tint. Change it with <c>with</c> and give it to
+/// <see cref="Worksheet.SetSparklines(int, Sparklines)"/>.
+/// </param>
+/// <param name="Cells">Each sparkline: its cell and the data it shows.</param>
+public sealed record SparklineGroupInfo(Sparklines Sparklines, IReadOnlyList<SparklineCell> Cells)
+{
+    /// <summary>The block of cells the sparklines are in.</summary>
+    public CellRange Location
+    {
+        get
+        {
+            int top = Cells.Min(cell => cell.Cell.Row);
+            int left = Cells.Min(cell => cell.Cell.Column);
+            int bottom = Cells.Max(cell => cell.Cell.Row);
+            int right = Cells.Max(cell => cell.Cell.Column);
+
+            return new CellRange(new CellAddress(top, left), new CellAddress(bottom, right));
+        }
+    }
+
+    /// <summary>Whether the group is of the file, rather than added here.</summary>
+    public bool FromFile { get; init; }
+}
+
+/// <summary>One sparkline of a group: the cell it is drawn in and the data it shows.</summary>
+/// <param name="Cell">The cell.</param>
+/// <param name="Data">The data, with its sheet, such as <c>Data!B2:M2</c>.</param>
+public sealed record SparklineCell(CellAddress Cell, string Data);

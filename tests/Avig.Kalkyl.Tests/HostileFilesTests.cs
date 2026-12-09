@@ -580,8 +580,21 @@ public class HostileFilesTests
 
         string xml = TestFiles.ReadPart(file, "xl/worksheets/sheet1.xml");
 
-        Assert.Contains("t=\"inlineStr\"", xml, StringComparison.Ordinal);
+        Assert.Contains("t=\"s\"", xml, StringComparison.Ordinal);
         Assert.DoesNotContain("<f>", xml, StringComparison.Ordinal);
+        Assert.Contains(text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal), TestFiles.ReadPart(file, "xl/sharedStrings.xml"), StringComparison.Ordinal);
+
+        // The same as inline text.
+        await using MemoryStream inline = await TestFiles.WriteAsync(async writer =>
+        {
+            writer.SharedStrings = false;
+            SheetWriter sheet = await TestFiles.AddSheetAsync(writer, "Data");
+            await sheet.WriteRowAsync([text]);
+        });
+
+        string inlineXml = TestFiles.ReadPart(inline, "xl/worksheets/sheet1.xml");
+        Assert.Contains("t=\"inlineStr\"", inlineXml, StringComparison.Ordinal);
+        Assert.DoesNotContain("<f>", inlineXml, StringComparison.Ordinal);
     }
 
     /// <summary>

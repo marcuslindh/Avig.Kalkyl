@@ -98,7 +98,7 @@ internal sealed class DrawingPackage
     /// Writes an opened file's drawing part with new anchors after its own, and its .rels with
     /// the new relationships after its own. Returns the two paths, which the caller must not copy.
     /// </summary>
-    public async Task<string[]> AppendToDrawingAsync(ZipArchive original, ZipArchiveEntry drawing, IReadOnlyList<DrawingItem> items, CancellationToken cancellationToken)
+    public async Task<string[]> AppendToDrawingAsync(ZipArchive original, ZipArchiveEntry drawing, IReadOnlyList<DrawingItem> items, CancellationToken cancellationToken, Action<XElement>? transform = null)
     {
         string drawingPath = drawing.FullName.Replace('\\', '/');
         string relsPath = Ooxml.RelationshipsPath(drawingPath);
@@ -134,6 +134,31 @@ internal sealed class DrawingPackage
 
                 IReadOnlySet<string> removedIds = Removal.RemovedIds(drawingPath);
                 IReadOnlySet<string> removedShapes = Removal.RemovedShapesOf(drawingPath);
+
+                // The file's own anchors moved, or taken away, by what was changed since it was opened.
+                if (transform is not null)
+                {
+                    XElement anchors = new(XName.Get(reader.LocalName, reader.NamespaceURI));
+
+                    while (reader.EOF == false && XmlParts.IsEnd(reader, 0) == false)
+                    {
+                        if (reader.NodeType == XmlNodeType.Element)
+                        {
+                            anchors.Add(await XNode.ReadFromAsync(reader, cancellationToken));
+
+                            continue;
+                        }
+
+                        await reader.ReadAsync();
+                    }
+
+                    transform(anchors);
+
+                    foreach (XElement anchor in anchors.Elements())
+                    {
+                        await anchor.WriteToAsync(xml, cancellationToken);
+                    }
+                }
 
                 while (reader.EOF == false && XmlParts.IsEnd(reader, 0) == false)
                 {
@@ -302,6 +327,130 @@ internal sealed class DrawingPackage
         }
 
         return max;
+    }
+
+    /// <summary>
+    /// Copies a part of the opened file and what it leads to (a drawing's charts, a chart's style,
+    /// colours, embedded workbook and shapes) under new names, for a copy of a sheet. Pictures are
+    /// shared, not copied, and external targets stay. <paramref name="transform"/> changes an XML part
+    /// before it is written (a chart's series formulas); <paramref name="copied"/> maps the parts copied
+    /// so far to their copies. Returns the copy's path.
+    /// </summary>
+    public async Task<string> CopyTreeAsync(ZipArchive original, string source, IReadOnlyDictionary<string, string> contentTypes, Action<string, XDocument> transform, Dictionary<string, string> copied, CancellationToken cancellationToken)
+    {
+        if (copied.TryGetValue(source, out string? done) == true)
+        {
+            return done;
+        }
+
+        string name = Path.GetFileNameWithoutExtension(source);
+        string folder = source[..(source.Length - Path.GetFileName(source).Length)];
+        string suffix = Path.GetExtension(source);
+        string target = Unused(folder + name.TrimEnd("0123456789".ToCharArray()), suffix);
+        copied[source] = target;
+
+        if (XmlParts.TryFindEntry(original, source, out ZipArchiveEntry? entry) == false)
+        {
+            return target;
+        }
+
+        if (string.Equals(suffix, ".xml", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            XDocument document;
+
+            await using (Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken))
+            {
+                using XmlReader reader = XmlParts.CreateReader(stream);
+                document = await XDocument.LoadAsync(reader, LoadOptions.None, cancellationToken);
+            }
+
+            transform(source, document);
+            await WritePartAsync(target, xml => document.SaveAsync(xml, cancellationToken), cancellationToken);
+        }
+        else
+        {
+            ZipArchiveEntry copy = archive.CreateEntry(target, CompressionLevel.Optimal);
+            await using Stream input = await XmlParts.OpenEntryAsync(entry, cancellationToken);
+            await using Stream output = await copy.OpenAsync(cancellationToken);
+            await input.CopyToAsync(output, cancellationToken);
+        }
+
+        if (contentTypes.TryGetValue(source, out string? contentType) == true)
+        {
+            Overrides.Add(("/" + target, contentType));
+        }
+
+        string relsPath = Ooxml.RelationshipsPath(source);
+
+        if (XmlParts.TryFindEntry(original, relsPath, out ZipArchiveEntry? relsEntry) == false)
+        {
+            return target;
+        }
+
+        XElement relationships;
+
+        await using (Stream stream = await XmlParts.OpenEntryAsync(relsEntry, cancellationToken))
+        {
+            using XmlReader reader = XmlParts.CreateReader(stream);
+            relationships = await XElement.LoadAsync(reader, LoadOptions.None, cancellationToken);
+        }
+
+        foreach (XElement relationship in relationships.Elements().Where(element => element.Name.LocalName == "Relationship").ToList())
+        {
+            if ((string?)relationship.Attribute("TargetMode") == "External" || (string?)relationship.Attribute("Target") is not string relative)
+            {
+                continue;
+            }
+
+            string resolved = Ooxml.ResolveTarget(source, relative);
+            string child = resolved;
+
+            // Pictures are shared by the copies, as Excel shares them.
+            if (resolved.StartsWith("xl/media/", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                child = await CopyTreeAsync(original, resolved, contentTypes, transform, copied, cancellationToken);
+            }
+
+            relationship.SetAttributeValue("Target", "/" + child);
+        }
+
+        await WritePartAsync(Ooxml.RelationshipsPath(target), xml => relationships.WriteToAsync(xml, cancellationToken), cancellationToken);
+
+        return target;
+    }
+
+    /// <summary>Writes a picture into xl/media and returns its path; its type goes into the defaults.</summary>
+    public async Task<string> WriteImageAsync(Picture picture, CancellationToken cancellationToken)
+    {
+        string imagePath = UnusedMedia(picture.Extension);
+        ZipArchiveEntry entry = archive.CreateEntry(imagePath, CompressionLevel.NoCompression);
+
+        await using (Stream entryStream = await entry.OpenAsync(cancellationToken))
+        {
+            await entryStream.WriteAsync(picture.Data, cancellationToken);
+        }
+
+        ImageTypes[picture.Extension] = picture.ContentType;
+
+        return imagePath;
+    }
+
+    /// <summary>Writes a part with an XmlWriter, for parts this package does not own (the rich values of pictures in cells).</summary>
+    public Task WriteXmlPartAsync(string path, Func<XmlWriter, Task> write, CancellationToken cancellationToken)
+    {
+        return WritePartAsync(path, write, cancellationToken);
+    }
+
+    /// <summary>A new entry in the package being written.</summary>
+    public ZipArchiveEntry CreateEntry(string path)
+    {
+        return archive.CreateEntry(path, CompressionLevel.Optimal);
+    }
+
+    /// <summary>A new part name for a copy of a table part.</summary>
+    public string UnusedTablePath()
+    {
+        return Unused("xl/tables/table", ".xml");
     }
 
     private string Unused(string prefix, string suffix)

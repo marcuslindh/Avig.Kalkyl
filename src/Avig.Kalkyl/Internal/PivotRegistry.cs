@@ -48,6 +48,12 @@ internal sealed class PivotRegistry
         }
     }
 
+    /// <summary>Whether a pivot table added here is made from the table.</summary>
+    public bool UsesTable(string table)
+    {
+        return created.Exists(pivot => string.Equals(pivot.Definition.Source, table, StringComparison.OrdinalIgnoreCase) == true);
+    }
+
     /// <summary>The new caches, one per source, in the order their first pivot table was added.</summary>
     public IReadOnlyList<(int CacheId, PivotSource Source, List<CreatedPivot> PivotTables)> CacheGroups
     {
@@ -71,6 +77,20 @@ internal sealed class PivotRegistry
 
             return groups;
         }
+    }
+
+    /// <summary>Takes away a pivot table added in the model; its cells stay until they are drawn again.</summary>
+    public bool RemoveCreated(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CreatedPivot? pivot)
+    {
+        pivot = created.Find(candidate => string.Equals(candidate.Definition.Name, name, StringComparison.OrdinalIgnoreCase) == true);
+
+        return pivot is not null && created.Remove(pivot) == true;
+    }
+
+    /// <summary>Puts back a pivot table taken away with <see cref="RemoveCreated"/>.</summary>
+    public void Restore(CreatedPivot pivot)
+    {
+        created.Add(pivot);
     }
 
     public Result Add(Worksheet sheet, PivotTable definition, CellAddress topLeft)
@@ -562,4 +582,16 @@ internal sealed class LoadedPivots
 
     /// <summary>The largest table id the file has; a new table gets a larger one.</summary>
     public int MaxTableId { get; set; }
+
+    /// <summary>The file's tables by name: the sheet part's relationship to the table part, the part, and what can stop a change to it.</summary>
+    public Dictionary<string, FileTablePart> TableParts { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The ids of the tables a slicer of the file filters.</summary>
+    public HashSet<int> SlicedTableIds { get; } = [];
 }
+
+/// <summary>
+/// A table of an opened file: the relationship from its sheet, the table part, its id, whether a
+/// query fills it, and the formulas of its calculated columns by column index, which a new row gets.
+/// </summary>
+internal sealed record FileTablePart(string RelationshipId, string Path, int Id, bool FromQuery, IReadOnlyDictionary<int, string> CalculatedColumns);

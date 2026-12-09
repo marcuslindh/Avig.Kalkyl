@@ -20,7 +20,8 @@ public sealed partial class Worksheet
     /// then errors; largest first turns that round; blank cells go last either way, as in Excel.
     /// Cells move with their styles, and the relative references of formulas move with them as in a
     /// copy. Formulas are sorted by their last calculated values: recalculate first, and again after.
-    /// Notes and links added to cells in the range move with them; those from an opened file stay.
+    /// Notes, comment threads and links on cells in the range move with them, those of an opened file
+    /// too; data validation and conditional formats stay on their cells, as in Excel.
     /// </summary>
     /// <param name="range">The rows to sort, without a heading row.</param>
     /// <param name="keys">The columns to sort by, 0-based on the sheet and inside the range; none sorts by the range's first column, smallest first.</param>
@@ -109,6 +110,25 @@ public sealed partial class Worksheet
         }
 
         extras.MoveCellsWithin(range, cell => new CellAddress(moved[cell.Row], cell.Column));
+
+        // The file's notes, comment threads and links follow too: in the model now, in the file's parts when it is saved.
+        FormulaMover.Change sort = new(Name, true, 0, 0) { Sorted = moved, Within = range };
+
+        for (int index = 0; index < LoadedNotes.Count; index++)
+        {
+            LoadedNotes[index] = LoadedNotes[index] with { Cell = FormulaMover.SortCell(LoadedNotes[index].Cell, sort) };
+        }
+
+        for (int index = 0; index < LoadedComments.Count; index++)
+        {
+            LoadedComments[index] = LoadedComments[index] with { Cell = FormulaMover.SortCell(LoadedComments[index].Cell, sort) };
+        }
+
+        if (Source is not null)
+        {
+            Workbook.StructureChanges.Add((this, sort));
+        }
+
         columnCount = -1;
         Workbook.MarkChanged();
 
@@ -155,6 +175,30 @@ public sealed partial class Worksheet
     {
         filters.Clear();
         ApplyFilters();
+    }
+
+    /// <summary>
+    /// Whether a row is hidden by a filter, which SUBTOTAL 1 to 11 leave out: a row the model's filter hid, or a
+    /// hidden row inside the file's autoFilter or a table, as Excel tells filtered rows from those hidden by hand.
+    /// </summary>
+    internal bool IsRowFiltered(int row)
+    {
+        if (filteredRows.Contains(row) == true)
+        {
+            return true;
+        }
+
+        if (IsRowHidden(row) == false)
+        {
+            return false;
+        }
+
+        if (Source?.FilterRange is CellRange range && row > range.First.Row && row <= range.Last.Row)
+        {
+            return true;
+        }
+
+        return Workbook.Pivots.Loaded.Tables.Values.Any(table => table.Sheet == Name && row > table.Range.First.Row && row <= table.Range.Last.Row) == true;
     }
 
     /// <summary>Hides the rows that do not pass every filtered column, and shows those that do and were hidden by a filter.</summary>

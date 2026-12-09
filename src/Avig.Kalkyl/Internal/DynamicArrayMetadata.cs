@@ -104,13 +104,52 @@ internal static class DynamicArrayMetadata
     }
 
     /// <summary>The metadata part with one entry, the dynamic array one, at cm index 1, as Excel writes it.</summary>
-    public static async Task WriteAsync(XmlWriter xml)
+    public static Task WriteAsync(XmlWriter xml)
+    {
+        return WriteAsync(xml, true, 0);
+    }
+
+    /// <summary>
+    /// The metadata part: the dynamic array entry at cm index 1 when <paramref name="dynamic"/>, and
+    /// a rich value entry for each picture placed in a cell at vm 1, 2 …, as Excel writes them.
+    /// </summary>
+    public static async Task WriteAsync(XmlWriter xml, bool dynamic, int pictures)
     {
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "metadata", Ooxml.SpreadsheetNamespace);
-        await xml.WriteAttributeStringAsync("xmlns", "xda", null, DynamicArrayNamespace);
+
+        if (dynamic == true)
+        {
+            await xml.WriteAttributeStringAsync("xmlns", "xda", null, DynamicArrayNamespace);
+        }
+
+        if (pictures > 0)
+        {
+            await xml.WriteAttributeStringAsync("xmlns", "xlrd", null, RichDataNamespace);
+        }
+
+        int types = 0;
+
+        if (dynamic == true)
+        {
+            types++;
+        }
+
+        if (pictures > 0)
+        {
+            types++;
+        }
+
         await xml.WriteStartElementAsync(null, "metadataTypes", null);
-        await xml.WriteAttributeStringAsync(null, "count", null, "1");
+        await xml.WriteAttributeStringAsync(null, "count", null, types.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        if (dynamic == false)
+        {
+            await WriteRichValuesAsync(xml, pictures, 1);
+
+            return;
+        }
+
         await xml.WriteStartElementAsync(null, "metadataType", null);
         await xml.WriteAttributeStringAsync(null, "name", null, "XLDAPR");
         await xml.WriteAttributeStringAsync(null, "minSupportedVersion", null, "120000");
@@ -121,6 +160,12 @@ internal static class DynamicArrayMetadata
         }
 
         await xml.WriteEndElementAsync();
+
+        if (pictures > 0)
+        {
+            await WriteRichValueTypeAsync(xml);
+        }
+
         await xml.WriteEndElementAsync();
         await xml.WriteStartElementAsync(null, "futureMetadata", null);
         await xml.WriteAttributeStringAsync(null, "name", null, "XLDAPR");
@@ -137,6 +182,11 @@ internal static class DynamicArrayMetadata
         await xml.WriteEndElementAsync();
         await xml.WriteEndElementAsync();
         await xml.WriteEndElementAsync();
+        if (pictures > 0)
+        {
+            await WriteRichValueFutureAsync(xml, pictures);
+        }
+
         await xml.WriteStartElementAsync(null, "cellMetadata", null);
         await xml.WriteAttributeStringAsync(null, "count", null, "1");
         await xml.WriteStartElementAsync(null, "bk", null);
@@ -146,7 +196,85 @@ internal static class DynamicArrayMetadata
         await xml.WriteEndElementAsync();
         await xml.WriteEndElementAsync();
         await xml.WriteEndElementAsync();
+
+        if (pictures > 0)
+        {
+            await WriteValueMetadataAsync(xml, pictures, 2);
+        }
+
         await xml.WriteEndElementAsync();
         await xml.WriteEndDocumentAsync();
+    }
+
+    private const string RichDataNamespace = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata";
+
+    private const string RichValueExtension = "{3e2802c4-a4d2-4d8b-9148-e3be6c30e623}";
+
+    /// <summary>The rest of a part with the rich values alone: their type, future metadata and value metadata (XLRICHVALUE is type 1).</summary>
+    private static async Task WriteRichValuesAsync(XmlWriter xml, int pictures, int type)
+    {
+        await WriteRichValueTypeAsync(xml);
+        await xml.WriteEndElementAsync();
+        await WriteRichValueFutureAsync(xml, pictures);
+        await WriteValueMetadataAsync(xml, pictures, type);
+        await xml.WriteEndElementAsync();
+        await xml.WriteEndDocumentAsync();
+    }
+
+    private static async Task WriteRichValueTypeAsync(XmlWriter xml)
+    {
+        await xml.WriteStartElementAsync(null, "metadataType", null);
+        await xml.WriteAttributeStringAsync(null, "name", null, "XLRICHVALUE");
+        await xml.WriteAttributeStringAsync(null, "minSupportedVersion", null, "120000");
+
+        foreach (string flag in new[] { "copy", "pasteAll", "pasteValues", "merge", "splitFirst", "rowColShift", "clearFormats", "clearComments", "assign", "coerce" })
+        {
+            await xml.WriteAttributeStringAsync(null, flag, null, "1");
+        }
+
+        await xml.WriteEndElementAsync();
+    }
+
+    /// <summary>One bk per rich value, pointing at it (xlrd:rvb i).</summary>
+    private static async Task WriteRichValueFutureAsync(XmlWriter xml, int pictures)
+    {
+        await xml.WriteStartElementAsync(null, "futureMetadata", null);
+        await xml.WriteAttributeStringAsync(null, "name", null, "XLRICHVALUE");
+        await xml.WriteAttributeStringAsync(null, "count", null, pictures.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        for (int index = 0; index < pictures; index++)
+        {
+            await xml.WriteStartElementAsync(null, "bk", null);
+            await xml.WriteStartElementAsync(null, "extLst", null);
+            await xml.WriteStartElementAsync(null, "ext", null);
+            await xml.WriteAttributeStringAsync(null, "uri", null, RichValueExtension);
+            await xml.WriteStartElementAsync("xlrd", "rvb", RichDataNamespace);
+            await xml.WriteAttributeStringAsync(null, "i", null, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndElementAsync();
+        }
+
+        await xml.WriteEndElementAsync();
+    }
+
+    /// <summary>One bk per rich value: the metadata type (1-based) and the future metadata's bk (0-based); a cell's vm is this list's index, 1-based.</summary>
+    private static async Task WriteValueMetadataAsync(XmlWriter xml, int pictures, int type)
+    {
+        await xml.WriteStartElementAsync(null, "valueMetadata", null);
+        await xml.WriteAttributeStringAsync(null, "count", null, pictures.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        for (int index = 0; index < pictures; index++)
+        {
+            await xml.WriteStartElementAsync(null, "bk", null);
+            await xml.WriteStartElementAsync(null, "rc", null);
+            await xml.WriteAttributeStringAsync(null, "t", null, type.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await xml.WriteAttributeStringAsync(null, "v", null, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndElementAsync();
+        }
+
+        await xml.WriteEndElementAsync();
     }
 }

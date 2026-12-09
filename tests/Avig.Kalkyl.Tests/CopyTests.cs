@@ -147,12 +147,69 @@ public class CopyTests
         Assert.Empty(TestFiles.Validate(file));
         string xml = TestFiles.ReadPart(file, "xl/worksheets/sheet2.xml");
         Assert.Contains("<conditionalFormatting sqref=\"A3:A4\">", xml);
-        Assert.Contains("<hyperlink ref=\"B3\" location=\"Data!A3\" />", xml);
+        Assert.Contains("<hyperlink ref=\"B3\" location=\"'Data'!A2\" />", xml);
         Assert.Contains("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\" sort=\"0\" />", xml);
         Assert.Contains("<pageMargins left=\"0.25\"", xml);
         string workbook = TestFiles.ReadPart(file, "xl/workbook.xml");
         Assert.Contains("<definedName name=\"_xlnm.Print_Area\" localSheetId=\"1\">Copy!$A$3:$A$4</definedName>", workbook);
         Assert.Contains("<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">Data!$A$2:$A$3</definedName>", workbook);
+    }
+
+    /// <summary>
+    /// The answer key is Excel's own copy of such a sheet (Worksheet.Copy via COM): the drawing and
+    /// the chart get parts of their own, the chart's series point at the copy, the table is renamed
+    /// (and the copy's formulas with it), and the link to a web page is copied; Excel opened the file
+    /// written here without repair and read the copy's chart, table, link and formula back.
+    /// </summary>
+    [Fact]
+    public async Task A_copy_of_an_opened_sheet_takes_its_drawing_tables_and_links()
+    {
+        Workbook book = Workbook.Create();
+        Worksheet sheet = Sheet(book, "S");
+        sheet["A1"] = "Name";
+        sheet["B1"] = "Amount";
+        sheet["A2"] = "a";
+        sheet["B2"] = 1;
+        sheet["A3"] = "b";
+        sheet["B3"] = 2;
+        Assert.True(sheet.AddTable(new Table("T"), "A1:B3").IsSuccess(out _, out _));
+        sheet["D1"] = Cell.FromFormula("SUM(T[Amount])");
+        Assert.True(sheet.AddChart(new Chart(ChartType.Column) { Series = [new ChartSeries("Amount", "S!B2:B3", "S!A2:A3")] }, "F2:K12").IsSuccess(out _, out _));
+        Assert.True(Picture.FromBytes(DrawingTests.Png).IsSuccess(out Picture? picture));
+        sheet.AddPicture(picture, "M2");
+        sheet.AddHyperlink("A2", Hyperlink.ToUrl("https://example.com/"));
+        using MemoryStream first = await SaveAsync(book);
+
+        Assert.True((await Workbook.OpenAsync(first)).IsSuccess(out Workbook? opened));
+        Assert.True(opened.CopySheet(opened.Sheets[0], "S2").IsSuccess(out Worksheet? copy));
+        Assert.Equal("SUM(T_2[Amount])", copy["D1"].Formula);
+        Assert.Equal("SUM(T[Amount])", opened.Sheets[0]["D1"].Formula);
+        Assert.Contains(opened.Tables, table => table.Name == "T_2" && table.Sheet == "S2");
+        await opened.RecalculateAsync();
+        Assert.Equal((CellValue)3, copy["D1"].Value);
+        using MemoryStream saved = await SaveAsync(opened);
+
+        Assert.Empty(TestFiles.Validate(saved));
+        string rels = TestFiles.ReadPart(saved, "xl/worksheets/_rels/sheet2.xml.rels");
+        Assert.Contains("Target=\"/xl/drawings/drawing2.xml\"", rels);
+        Assert.Contains("Target=\"/xl/tables/table2.xml\"", rels);
+        Assert.Contains("Target=\"https://example.com/\" TargetMode=\"External\"", rels);
+        string drawingRels = TestFiles.ReadPart(saved, "xl/drawings/_rels/drawing2.xml.rels");
+        Assert.Contains("Target=\"/xl/charts/chart2.xml\"", drawingRels);
+        Assert.Contains("Target=\"/xl/media/image1.png\"", drawingRels);
+        Assert.Contains("<c:f>'S2'!$B$2:$B$3</c:f>", TestFiles.ReadPart(saved, "xl/charts/chart2.xml"));
+        Assert.Contains("<c:f>'S'!$B$2:$B$3</c:f>", TestFiles.ReadPart(saved, "xl/charts/chart1.xml"));
+        string table = TestFiles.ReadPart(saved, "xl/tables/table2.xml");
+        Assert.Contains("id=\"2\"", table);
+        Assert.Contains("name=\"T_2\" displayName=\"T_2\"", table);
+        string types = TestFiles.ReadPart(saved, "[Content_Types].xml");
+        Assert.Contains("PartName=\"/xl/charts/chart2.xml\"", types);
+        Assert.Contains("PartName=\"/xl/tables/table2.xml\"", types);
+        Assert.Contains("PartName=\"/xl/drawings/drawing2.xml\"", types);
+
+        Assert.True((await Workbook.OpenAsync(saved)).IsSuccess(out Workbook? again));
+        Assert.Equal(2, again.Tables.Count);
+        Assert.Equal("SUM(T_2[Amount])", again.Sheets[1]["D1"].Formula);
     }
 
     [Fact]
@@ -173,6 +230,7 @@ public class CopyTests
 
         Assert.Equal(ResultStatus.Invalid, book.CopySheet(pivots, "P2").Status);
         Assert.Equal(ResultStatus.Conflict, book.CopySheet(data, "pivots").Status);
+        Assert.True(opened.Sheets[2].AddShape(new Shape(ShapeKind.Ellipse), "F2:G4").IsSuccess(out _, out _));
         Assert.Equal(ResultStatus.Invalid, opened.CopySheet(opened.Sheets[2], "Pictures 2").Status);
         Assert.True(book.CopySheet(pictures, "Pictures 2").IsSuccess(out _));
         Assert.Throws<ArgumentException>(() => opened.CopySheet(data, "X"));

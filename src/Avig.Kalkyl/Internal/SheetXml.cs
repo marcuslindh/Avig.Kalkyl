@@ -59,7 +59,7 @@ internal static class SheetXml
     /// own: the first view keeps the attributes the model does not own, and further views and
     /// extensions are kept; its panes and selections are replaced by the model's.
     /// </summary>
-    public static async Task WriteSheetViewsAsync(XmlWriter xml, bool selected, int frozenRows, int frozenColumns, SheetView view, XElement? original = null)
+    public static async Task WriteSheetViewsAsync(XmlWriter xml, bool selected, int frozenRows, int frozenColumns, SheetView view, XElement? original = null, (int X, int Y, CellAddress TopLeft) split = default)
     {
         XElement? originalView = original?.Elements().FirstOrDefault(element => element.Name.LocalName == "sheetView");
         await xml.WriteStartElementAsync(null, "sheetViews", null);
@@ -135,6 +135,24 @@ internal static class SheetXml
             await xml.WriteAttributeStringAsync(null, "state", null, "frozen");
             await xml.WriteEndElementAsync();
         }
+        else if (split.X > 0 || split.Y > 0)
+        {
+            // A split that is not frozen is a distance in twips, with no state, as Excel writes it.
+            await xml.WriteStartElementAsync(null, "pane", null);
+
+            if (split.X > 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "xSplit", null, Text(split.X));
+            }
+
+            if (split.Y > 0)
+            {
+                await xml.WriteAttributeStringAsync(null, "ySplit", null, Text(split.Y));
+            }
+
+            await xml.WriteAttributeStringAsync(null, "topLeftCell", null, split.TopLeft.ToString());
+            await xml.WriteEndElementAsync();
+        }
 
         if (activePane is not null || view.ActiveCell is not null)
         {
@@ -180,9 +198,9 @@ internal static class SheetXml
     /// The &lt;sheetPr&gt; element with the tab's colour. For an opened sheet, <paramref name="original"/>
     /// is the file's own, whose attributes and other children are kept.
     /// </summary>
-    public static async Task WriteSheetPropertiesAsync(XmlWriter xml, string? tabColor, XElement? original = null, bool? fitToPage = null)
+    public static async Task WriteSheetPropertiesAsync(XmlWriter xml, string? tabColor, XElement? original = null, bool? fitToPage = null, bool? summaryBelow = null)
     {
-        if (tabColor is null && original is null && fitToPage != true)
+        if (tabColor is null && original is null && fitToPage != true && summaryBelow != false)
         {
             return;
         }
@@ -212,10 +230,31 @@ internal static class SheetXml
             await xml.WriteEndElementAsync();
         }
 
+        // outlinePr comes next; the file's other settings on it are kept.
+        XElement? outline = original?.Elements().FirstOrDefault(element => element.Name.LocalName == "outlinePr");
+        List<XAttribute> outlineAttributes = [.. (outline?.Attributes() ?? []).Where(attribute => attribute.IsNamespaceDeclaration == false && attribute.Name.LocalName != "summaryBelow")];
+
+        if (summaryBelow is not null && (summaryBelow == false || outlineAttributes.Count > 0))
+        {
+            await xml.WriteStartElementAsync(null, "outlinePr", null);
+
+            foreach (XAttribute attribute in outlineAttributes)
+            {
+                await xml.WriteAttributeStringAsync(null, attribute.Name.LocalName, null, attribute.Value);
+            }
+
+            if (summaryBelow == false)
+            {
+                await xml.WriteAttributeStringAsync(null, "summaryBelow", null, "0");
+            }
+
+            await xml.WriteEndElementAsync();
+        }
+
         if (original is not null)
         {
             // pageSetUpPr is the last child; it is written again below when the fit to page changes.
-            foreach (XElement child in original.Elements().Where(element => element.Name.LocalName != "tabColor" && (fitToPage is null || element.Name.LocalName != "pageSetUpPr")))
+            foreach (XElement child in original.Elements().Where(element => element.Name.LocalName != "tabColor" && (summaryBelow is null || element.Name.LocalName != "outlinePr") && (fitToPage is null || element.Name.LocalName != "pageSetUpPr")))
             {
                 await child.WriteToAsync(xml, CancellationToken.None);
             }

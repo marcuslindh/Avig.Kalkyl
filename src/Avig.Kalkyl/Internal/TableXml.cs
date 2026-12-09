@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -137,5 +138,75 @@ internal static class TableXml
         }
 
         return "0";
+    }
+
+    private static int ColumnId(XElement column)
+    {
+        if (int.TryParse((string?)column.Attribute("id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) == true)
+        {
+            return id;
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// A table part of the opened file with the range and columns the table has now (ResizeTable,
+    /// AddTableRow). The ref the part has, already moved by rows inserted and deleted, says which of
+    /// its columns the table keeps: those keep their element (totals function, calculated formula,
+    /// formats) and get the heading the cell has now; a new column gets an element of its own. The
+    /// sort state, which may no longer fit, goes.
+    /// </summary>
+    public static void ApplyChange(XElement table, Formulas.TableDefinition definition)
+    {
+        XNamespace main = table.Name.Namespace;
+        bool hasOld = CellRange.TryParse((string?)table.Attribute("ref"), out CellRange old);
+        table.SetAttributeValue("ref", definition.Range.ToString());
+        XElement? filter = table.Elements().FirstOrDefault(element => element.Name.LocalName == "autoFilter");
+
+        if (filter is not null)
+        {
+            CellRange filtered = new(definition.Range.First, new CellAddress(definition.Range.Last.Row - definition.TotalsRows, definition.Range.Last.Column));
+            filter.SetAttributeValue("ref", filtered.ToString());
+            filter.Elements().Where(element => element.Name.LocalName == "sortState").Remove();
+        }
+
+        table.Elements().Where(element => element.Name.LocalName == "sortState").Remove();
+        XElement? columns = table.Elements().FirstOrDefault(element => element.Name.LocalName == "tableColumns");
+
+        if (columns is null)
+        {
+            return;
+        }
+
+        List<XElement> existing = [.. columns.Elements().Where(element => element.Name.LocalName == "tableColumn")];
+        int nextId = existing.Select(ColumnId).DefaultIfEmpty(0).Max() + 1;
+        List<XElement> kept = [];
+
+        for (int index = 0; index < definition.Columns.Count; index++)
+        {
+            int column = definition.Range.First.Column + index;
+            int oldIndex = column - old.First.Column;
+            XElement element;
+
+            if (hasOld == true && oldIndex >= 0 && column <= old.Last.Column && oldIndex < existing.Count)
+            {
+                element = existing[oldIndex];
+            }
+            else
+            {
+                element = new XElement(main + "tableColumn", new XAttribute("id", nextId.ToString(CultureInfo.InvariantCulture)));
+                nextId++;
+            }
+
+            element.SetAttributeValue("name", CellText.Encode(definition.Columns[index]));
+            kept.Add(element);
+        }
+
+        columns.ReplaceNodes(kept);
+        columns.SetAttributeValue("count", kept.Count.ToString(CultureInfo.InvariantCulture));
+
+        // Filter columns past the new last column no longer have a column.
+        filter?.Elements().Where(element => element.Name.LocalName == "filterColumn" && int.TryParse((string?)element.Attribute("colId"), out int id) == true && id >= kept.Count).Remove();
     }
 }

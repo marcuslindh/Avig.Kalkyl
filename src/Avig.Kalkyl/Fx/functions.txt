@@ -186,6 +186,7 @@ IF If A condition:L whenTrue:V? whenFalse:V?
 IFERROR IfError A value:V valueIfError:V
 IFNA IfNa A value:V valueIfNa:V
 IFS Ifs A [condition:L,value:V]+
+IMAGE Image A source:T altText:T? sizing:N? height:N? width:N?
 INDEX Index R array:V row:N column:N? area:N?
 INDIRECT Indirect R reference:T a1Style:L?
 INT Int N number:N
@@ -271,6 +272,7 @@ OFFSET Offset R reference:R rows:N columns:N height:N? width:N?
 OR Or L logical:L+
 PDURATION PDuration N rate:N presentValue:N futureValue:N
 PEARSON Pearson N array1:N array2:N
+PERCENTOF PercentOf N dataSubset:V dataAll:V
 PERCENTILE Percentile N array:N k:N
 PERCENTILE.EXC PercentileExc N array:N k:N
 PERCENTILE.INC PercentileInc N array:N k:N
@@ -381,6 +383,7 @@ TOROW ToRow A array:V ignore:N? scanByColumn:L?
 TRANSPOSE Transpose A array:V
 TRIM Trim T text:T
 TRIMMEAN TrimMean N array:N percent:N
+TRIMRANGE TrimRange R range:R trimRows:N? trimColumns:N?
 TRUE True L
 TRUNC Trunc N number:N digits:N?
 TTEST TTestLegacy N array1:N array2:N tails:N type:N

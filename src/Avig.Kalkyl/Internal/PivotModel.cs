@@ -62,6 +62,15 @@ internal sealed class PivotGrid
 
     public required int CacheId { get; init; }
 
+    /// <summary>For a pivot table of the file: its part, the sheet's relationship to it, its definition and its cache's source.</summary>
+    public string? PartPath { get; init; }
+
+    public string? RelationshipId { get; init; }
+
+    public System.Xml.Linq.XElement? Definition { get; init; }
+
+    public string? CacheSource { get; init; }
+
     /// <summary>The cache field names, which are the pivot field names.</summary>
     public required IReadOnlyList<string> FieldNames { get; init; }
 

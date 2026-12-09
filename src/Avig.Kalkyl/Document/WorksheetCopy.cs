@@ -13,8 +13,14 @@ public sealed partial class Worksheet
     /// <summary>Elements of a sheet part that a copy of an opened sheet takes as they are, besides what the model holds.</summary>
     private static readonly HashSet<string> CopiedElementNames = new(StringComparer.Ordinal)
     {
-        "sheetProtection", "protectedRanges", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "ignoredErrors", "extLst",
+        "sheetProtection", "protectedRanges", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "ignoredErrors", "drawing", "tableParts", "extLst",
     };
+
+    /// <summary>The part of the opened sheet this one is a copy of; its drawing, tables and links are copied for it when the workbook is saved.</summary>
+    internal string? CopiedSourcePath { get; private set; }
+
+    /// <summary>The tables of the opened file this copy got copies of: the table part, and the copy's name.</summary>
+    internal List<(string Part, string Name)> CopiedTables { get; } = [];
 
     /// <summary>
     /// The elements of the opened file's sheet part a copy of it writes as they were (conditional
@@ -89,6 +95,7 @@ public sealed partial class Worksheet
         }
 
         List<(CellRange Range, ConditionalFormat Format)> formats = [.. extras.ConditionalFormats.Where(pair => Inside(pair.Range, range) == true).Select(pair => (Shifted(pair.Range, rowShift, columnShift), MoveFormat(pair.Format, rowShift, columnShift)))];
+        List<(CellRange Range, DataValidation Rule)> validations = [.. extras.Validations.Where(pair => Inside(pair.Range, range) == true).Select(pair => (Shifted(pair.Range, rowShift, columnShift), pair.Rule.WithFormulas(formula => ShiftText(formula, rowShift, columnShift))))];
 
         for (int row = area.First.Row; row <= area.Last.Row; row++)
         {
@@ -120,6 +127,11 @@ public sealed partial class Worksheet
         foreach ((CellRange formatRange, ConditionalFormat format) in formats)
         {
             target.AddConditionalFormat(formatRange, format);
+        }
+
+        foreach ((CellRange validationRange, DataValidation rule) in validations)
+        {
+            target.AddDataValidation(validationRange, rule);
         }
 
         Workbook.MarkChanged();
@@ -182,11 +194,11 @@ public sealed partial class Worksheet
 
             switch (xml.LocalName)
             {
-                case "drawing":
-                    return "it has pictures, charts or shapes from the file, which are not copied yet";
+                case "drawing" when extras.Drawings.Count > 0:
+                    return "it has pictures, charts or shapes both from the file and added here, which are not copied together yet";
 
-                case "tableParts":
-                    return "it has tables from the file, which are not copied yet";
+                case "tableParts" when FileTables().Exists(table => Workbook.Pivots.Loaded.TableParts.TryGetValue(table.Name, out FileTablePart? part) == true && part.FromQuery == true) == true:
+                    return "it has a table filled by a query or an XML map";
 
                 case "legacyDrawing" when LoadedNotes.Count == 0 && LoadedComments.Count == 0:
                     return "it has old form controls from the file, which are not copied";
@@ -194,13 +206,6 @@ public sealed partial class Worksheet
                 case "oleObjects" or "controls":
                     return "it has embedded objects or controls from the file, which are not copied";
 
-                case "hyperlinks":
-                    if (XElement.Parse(xml.ReadOuterXml()).Elements().Any(link => link.Attributes().Any(attribute => attribute.Name.LocalName == "id") == true) == true)
-                    {
-                        return "it has links to web pages or files from the file, which are not copied yet";
-                    }
-
-                    break;
 
                 case "extLst":
                     if (xml.ReadOuterXml().Contains("slicerList", StringComparison.Ordinal) == true)
@@ -240,6 +245,9 @@ public sealed partial class Worksheet
         copy.columns = new ColumnSet(columns.Ranges);
         copy.frozenRows = frozenRows;
         copy.frozenColumns = frozenColumns;
+        copy.splitRead = true;
+        copy.splitRows = SplitRows;
+        copy.splitColumns = SplitColumns;
         copy.autoFilter = autoFilter;
         copy.view = view;
         copy.pageSetup = pageSetup;
@@ -333,7 +341,7 @@ public sealed partial class Worksheet
             formula = ShiftText(formula, rows, columns);
         }
 
-        return new CellEntry(Cell.Create(cell.Value, formula, cell.Style, cell.Dynamic), null, entry.StyleIndex, entry.StyleFromFile);
+        return new CellEntry(cell.WithFormula(formula), null, entry.StyleIndex, entry.StyleFromFile);
     }
 
     /// <summary>Puts a copied cell in place, keeping the file's style index that came with it.</summary>
@@ -344,20 +352,85 @@ public sealed partial class Worksheet
         Workbook.MarkChanged(this, row, column);
     }
 
-    /// <summary>The tables the package added to this sheet, added again to the copy under new names (Table1 becomes Table1_2), as Excel renames them.</summary>
+    /// <summary>A name for a copy of a table: Table1_2, or the first of _3, _4 … that no table or defined name has.</summary>
+    private string CopiedTableName(string name)
+    {
+        int number = 2;
+        string copied = name + "_" + SheetXml.Text(number);
+
+        while (Workbook.Pivots.Loaded.TableDefinitions.ContainsKey(copied) == true || Workbook.DefinedNames.Exists(defined => string.Equals(defined.Name, copied, StringComparison.OrdinalIgnoreCase) == true) == true)
+        {
+            number++;
+            copied = name + "_" + SheetXml.Text(number);
+        }
+
+        return copied;
+    }
+
+    /// <summary>
+    /// The tables of this sheet, copied for the copy under new names (Table1 becomes Table1_2): the
+    /// package's own added again, the file's copied with their parts when the workbook is saved. The
+    /// copy's formulas refer to the copies, as Excel renames them.
+    /// </summary>
     private void CopyTables(Worksheet copy)
+    {
+        List<(string Old, string New)> renames = [];
+
+        foreach ((string tableName, TableDefinition table) in FileTables())
+        {
+            if (Workbook.Pivots.Loaded.TableParts.TryGetValue(tableName, out FileTablePart? part) == false)
+            {
+                continue;
+            }
+
+            string copied = CopiedTableName(tableName);
+            Workbook.Pivots.Loaded.TableDefinitions[copied] = table with { Name = copied, Sheet = copy };
+
+            Workbook.Pivots.Loaded.Tables[copied] = (copy.Name, table.Range);
+            copy.CopiedTables.Add((part.Path, copied));
+            renames.Add((tableName, copied));
+        }
+
+        CopyCreatedTables(copy, renames);
+
+        if (renames.Count == 0)
+        {
+            return;
+        }
+
+        foreach ((int row, RowEntry entry) in copy.rows)
+        {
+            foreach ((int column, CellEntry cell) in entry.Cells.ToList())
+            {
+                if (cell.Cell.Formula is not string formula)
+                {
+                    continue;
+                }
+
+                string renamed = formula;
+
+                foreach ((string old, string name) in renames)
+                {
+                    renamed = StructuredReferences.RenameTable(renamed, old, name);
+                }
+
+                if (ReferenceEquals(renamed, formula) == false)
+                {
+                    entry.Cells[column] = cell with { Cell = cell.Cell.WithFormula(renamed), RawXml = null };
+
+                    Workbook.MarkChanged(copy, row, column);
+                }
+            }
+        }
+    }
+
+    private void CopyCreatedTables(Worksheet copy, List<(string Old, string New)> renames)
     {
         foreach (CreatedTable created in Workbook.TableList.Created.Where(table => ReferenceEquals(table.Sheet, this) == true).ToList())
         {
             Table definition = created.Definition;
-            int number = 2;
-            string name = definition.Name + "_" + SheetXml.Text(number);
-
-            while (Workbook.Tables.Any(table => string.Equals(table.Name, name, StringComparison.OrdinalIgnoreCase) == true) == true || Workbook.DefinedNames.Exists(defined => string.Equals(defined.Name, name, StringComparison.OrdinalIgnoreCase) == true) == true)
-            {
-                number++;
-                name = definition.Name + "_" + SheetXml.Text(number);
-            }
+            string name = CopiedTableName(definition.Name);
+            renames.Add((definition.Name, name));
 
             Table table = new(name)
             {
@@ -400,6 +473,8 @@ public sealed partial class Worksheet
         {
             return;
         }
+
+        copy.CopiedSourcePath = Source.Path;
 
         using ZipArchive archive = new(new MemoryStream(package, false), ZipArchiveMode.Read);
 

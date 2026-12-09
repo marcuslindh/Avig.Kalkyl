@@ -15,11 +15,13 @@ public sealed class SheetReader
 {
     private readonly ZipArchiveEntry entry;
     private readonly IReadOnlyList<string> sharedStrings;
+    private readonly IReadOnlyDictionary<int, RichText> richStrings;
     private readonly StyleTable styles;
     private readonly bool uses1904;
 
-    internal SheetReader(SheetInfo info, ZipArchiveEntry entry, IReadOnlyList<string> sharedStrings, StyleTable styles, bool uses1904)
+    internal SheetReader(SheetInfo info, ZipArchiveEntry entry, IReadOnlyList<string> sharedStrings, StyleTable styles, bool uses1904, IReadOnlyDictionary<int, RichText> richStrings)
     {
+        this.richStrings = richStrings;
         Info = info;
         this.entry = entry;
         this.sharedStrings = sharedStrings;
@@ -41,7 +43,8 @@ public sealed class SheetReader
     {
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
         using XmlReader reader = XmlParts.CreateReader(stream);
-        CellContext context = new(sharedStrings, styles, uses1904, Info.Name);
+        CellContext context = new(sharedStrings, styles, uses1904, Info.Name) { RichStrings = richStrings };
+
         int previousRow = -1;
         bool inSheetData = false;
 

@@ -1,5 +1,5 @@
 using System.Text;
-using Avig.Kalkyl.Internal;
+using Avig.OpenXml.Encryption;
 
 namespace Avig.Kalkyl.Fuzz;
 
@@ -15,7 +15,7 @@ internal static class EncryptedTarget
     private const string Password = "fuzz";
 
     // Ten rounds instead of 100 000: the structure is what is fuzzed, and the rounds would take most of the time.
-    private static readonly byte[] Template = AgileEncryption.Encrypt(PackageTarget.Template(), Password, 10);
+    private static readonly byte[] Template = PackageEncryption.Encrypt(PackageTarget.Template(), Password, 10);
 
     private static readonly int[] HeaderFields = [26, 30, 32, 44, 48, 56, 60, 64, 68, 72, 76, 80, 84];
 

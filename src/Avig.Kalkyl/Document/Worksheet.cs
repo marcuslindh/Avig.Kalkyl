@@ -24,6 +24,7 @@ public sealed partial class Worksheet
     private bool autoFilter;
     private SheetVisibility visibility;
     private SheetView view = SheetView.Default;
+    private bool summaryRowsBelow = true;
 
     internal Worksheet(Workbook workbook, string name, int index, SheetSource? source)
     {
@@ -41,6 +42,7 @@ public sealed partial class Worksheet
             autoFilter = source.AutoFilter;
             visibility = source.Visibility;
             view = source.View;
+            summaryRowsBelow = source.SummaryBelow;
         }
     }
 
@@ -183,6 +185,27 @@ public sealed partial class Worksheet
 
     /// <summary>True once rows or columns were grouped or ungrouped, so that sheetFormatPr gets the outline levels again.</summary>
     internal bool OutlineChanged { get; private set; }
+
+    /// <summary>
+    /// Whether the summary rows of grouped rows are below their details (the default), as Excel's
+    /// Data > Outline setting "Summary rows below detail"; the button that folds a group sits on the
+    /// summary row. <see cref="Subtotal(CellRange, int, SubtotalFunction, IReadOnlyList{int}, bool)"/> sets it.
+    /// </summary>
+    public bool SummaryRowsBelow
+    {
+        get => summaryRowsBelow;
+
+        set
+        {
+            if (summaryRowsBelow != value)
+            {
+                summaryRowsBelow = value;
+                SummaryRowsChanged = true;
+            }
+        }
+    }
+
+    internal bool SummaryRowsChanged { get; private set; }
 
     /// <summary>The notes the file had on the sheet when it was opened.</summary>
     internal List<NoteInfo> LoadedNotes { get; } = [];
@@ -831,6 +854,7 @@ public sealed partial class Worksheet
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(columns, CellAddress.MaxColumns);
         frozenRows = rows;
         frozenColumns = columns;
+        ClearSplit();
         ViewChanged = true;
         Workbook.MarkChanged();
     }
@@ -853,6 +877,26 @@ public sealed partial class Worksheet
     public void AddConditionalFormat(string range, ConditionalFormat format)
     {
         AddConditionalFormat(SheetWriter.ParseRange(range), format);
+    }
+
+    /// <summary>
+    /// Adds a data validation to a range: what may be typed into the cells in Excel. The file's own
+    /// rules are kept; where two cover the same cell, Excel uses the first, which is the file's.
+    /// </summary>
+    /// <param name="range">The cells, for example <c>B2:B100</c>.</param>
+    /// <param name="rule">The rule.</param>
+    public void AddDataValidation(CellRange range, DataValidation rule)
+    {
+        extras.AddDataValidation(range, rule);
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Adds a data validation to a range given in A1 notation, such as <c>B2:B100</c>.</summary>
+    /// <param name="range">The cells.</param>
+    /// <param name="rule">The rule.</param>
+    public void AddDataValidation(string range, DataValidation rule)
+    {
+        AddDataValidation(SheetWriter.ParseRange(range), rule);
     }
 
     /// <summary>
@@ -1644,4 +1688,13 @@ internal sealed record SheetSource(
 {
     /// <summary>The view read from the first sheetView and the tab colour from sheetPr.</summary>
     public SheetView View { get; init; } = SheetView.Default;
+
+    /// <summary>Whether summary rows are below their details: outlinePr summaryBelow.</summary>
+    public bool SummaryBelow { get; init; } = true;
+
+    /// <summary>The range of the sheet's autoFilter, whose hidden rows are filtered out.</summary>
+    public CellRange? FilterRange { get; init; }
+
+    /// <summary>A split of the window that is not frozen: the pane's xSplit and ySplit in twips.</summary>
+    public (double X, double Y) Split { get; init; }
 }

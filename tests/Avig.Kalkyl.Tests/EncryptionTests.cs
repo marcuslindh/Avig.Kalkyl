@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using Avig.Kalkyl.Internal;
+using Avig.OpenXml.Encryption;
 
 namespace Avig.Kalkyl.Tests;
 
@@ -30,7 +30,7 @@ public class EncryptionTests
 
         byte[] file = await SaveAsync(book);
 
-        Assert.True(AgileEncryption.IsCompoundFile(file));
+        Assert.True(PackageEncryption.IsCompoundFile(file));
         Result<Workbook> withoutPassword = await Workbook.OpenAsync(new MemoryStream(file));
         Result<Workbook> wrong = await Workbook.OpenAsync(new MemoryStream(file), "lösen ord åäö");
         Result<Workbook> right = await Workbook.OpenAsync(new MemoryStream(file), "Lösen ord åäö");
@@ -45,10 +45,33 @@ public class EncryptionTests
         byte[] again = await SaveAsync(opened);
         opened.Password = null;
         byte[] plain = await SaveAsync(opened);
-        Assert.True(AgileEncryption.IsCompoundFile(again));
+        Assert.True(PackageEncryption.IsCompoundFile(again));
         Assert.Equal((byte)'P', plain[0]);
         Assert.True((await Workbook.OpenAsync(new MemoryStream(plain), "anything")).IsSuccess(out _));
         Assert.Throws<ArgumentException>(() => book.Password = string.Empty);
+    }
+
+    [Fact]
+    public async Task The_streaming_writer_encrypts_too()
+    {
+        await using MemoryStream file = await TestFiles.WriteAsync(async writer =>
+        {
+            writer.Password = "hemligt";
+            SheetWriter sheet = await TestFiles.AddSheetAsync(writer, "S");
+            await sheet.WriteRowAsync(["Secret", 42]);
+            Assert.Throws<InvalidOperationException>(() => writer.Password = null);
+        });
+
+        byte[] bytes = file.ToArray();
+        Assert.True(PackageEncryption.IsCompoundFile(bytes));
+        Assert.Equal(KalkylErrorKind.PasswordProtected, (await Workbook.OpenAsync(new MemoryStream(bytes))).ErrorKind());
+        Assert.True((await Workbook.OpenAsync(new MemoryStream(bytes), "hemligt")).IsSuccess(out Workbook? opened));
+        Assert.Equal((CellValue)"Secret", opened.Sheets[0]["A1"].Value);
+        Assert.Equal((CellValue)42, opened.Sheets[0]["B1"].Value);
+
+        // Without a password the package goes straight to the stream, as before.
+        await using MemoryStream plain = await TestFiles.WriteAsync(async writer => await (await TestFiles.AddSheetAsync(writer, "S")).WriteRowAsync(["x"]));
+        Assert.Equal((byte)'P', plain.ToArray()[0]);
     }
 
     [Fact]
@@ -58,7 +81,7 @@ public class EncryptionTests
         Assert.True(book.AddSheet("S").IsSuccess(out _));
         book.Password = "p";
 
-        Dictionary<string, byte[]> streams = CompoundFile.Read(await SaveAsync(book), long.MaxValue);
+        IReadOnlyDictionary<string, byte[]> streams = CompoundFile.Read(await SaveAsync(book), long.MaxValue);
 
         Assert.Equal(["\u0006DataSpaces/DataSpaceInfo/StrongEncryptionDataSpace", "\u0006DataSpaces/DataSpaceMap", "\u0006DataSpaces/TransformInfo/StrongEncryptionTransform/\u0006Primary", "\u0006DataSpaces/Version", "EncryptedPackage", "EncryptionInfo"], streams.Keys.Order(StringComparer.Ordinal));
         byte[] info = streams["EncryptionInfo"];
@@ -98,7 +121,7 @@ public class EncryptionTests
         byte[] small = [1, 2, 3];
 
         byte[] file = CompoundFile.Write([("Folder/Small", small), ("Large", large), ("Empty", [])]);
-        Dictionary<string, byte[]> streams = CompoundFile.Read(file, long.MaxValue);
+        IReadOnlyDictionary<string, byte[]> streams = CompoundFile.Read(file, long.MaxValue);
 
         Assert.True(BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(72)) > 0);
         Assert.Equal(large, streams["Large"]);

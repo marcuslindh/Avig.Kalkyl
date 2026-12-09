@@ -44,17 +44,19 @@ public sealed class XlsxReader : IAsyncDisposable
     private readonly ZipArchive archive;
     private readonly List<SheetPart> sheets;
     private readonly IReadOnlyList<string> sharedStrings;
+    private readonly IReadOnlyDictionary<int, RichText> richStrings;
     private readonly StyleTable styles;
     private PackageScan? scan;
 
-    private XlsxReader(Stream stream, bool leaveOpen, ZipArchive archive, List<SheetPart> sheets, IReadOnlyList<DeclaredSheet> declaredSheets, IReadOnlyList<string> sharedStrings, StyleTable styles, bool uses1904Dates, string workbookPath)
+    private XlsxReader(Stream stream, bool leaveOpen, ZipArchive archive, List<SheetPart> sheets, IReadOnlyList<DeclaredSheet> declaredSheets, (IReadOnlyList<string> Strings, IReadOnlyDictionary<int, RichText> Rich) sharedStrings, StyleTable styles, bool uses1904Dates, string workbookPath)
     {
         DeclaredSheets = declaredSheets;
         this.stream = stream;
         this.leaveOpen = leaveOpen;
         this.archive = archive;
         this.sheets = sheets;
-        this.sharedStrings = sharedStrings;
+        this.sharedStrings = sharedStrings.Strings;
+        richStrings = sharedStrings.Rich;
         this.styles = styles;
         Uses1904Dates = uses1904Dates;
         Sheets = sheets.ConvertAll(sheet => sheet.Info);
@@ -67,9 +69,15 @@ public sealed class XlsxReader : IAsyncDisposable
     /// <summary>True when the workbook counts dates from 1904, as old Mac files do. Dates are converted either way.</summary>
     public bool Uses1904Dates { get; }
 
+    /// <summary>The workbook's iterative calculation (calcPr iterate), or null when it is off.</summary>
+    internal IterativeCalculation? Iteration { get; private init; }
+
     internal ZipArchive Archive => archive;
 
     internal IReadOnlyList<string> SharedStrings => sharedStrings;
+
+    /// <summary>The shared strings in which parts have formatting of their own, by index.</summary>
+    internal IReadOnlyDictionary<int, RichText> RichStrings => richStrings;
 
     internal StyleTable Styles => styles;
 
@@ -107,6 +115,17 @@ public sealed class XlsxReader : IAsyncDisposable
         PackageScan found = await GetScanAsync(cancellationToken);
 
         return found.ExternalReferences;
+    }
+
+    /// <summary>The workbook's properties (title, author, company, dates, custom properties), as <see cref="Workbook.Properties"/> has them.</summary>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The properties; empty when the file has none or they are not valid XML.</returns>
+    /// <exception cref="InvalidDataException">A properties part is damaged or over the limits.</exception>
+    public async Task<DocumentProperties> GetPropertiesAsync(CancellationToken cancellationToken = default)
+    {
+        (DocumentProperties properties, PropertyParts _) = await DocumentPropertiesXml.ReadAsync(archive, cancellationToken);
+
+        return properties;
     }
 
     /// <summary>The scan of the package, made once.</summary>
@@ -277,7 +296,7 @@ public sealed class XlsxReader : IAsyncDisposable
             return Result<SheetReader>.Invalid($"The file is damaged: the sheet '{info.Name}' points to '{path}', which is not in the file.");
         }
 
-        return new SheetReader(info, entry, sharedStrings, styles, Uses1904Dates);
+        return new SheetReader(info, entry, sharedStrings, styles, Uses1904Dates, richStrings);
     }
 
     /// <summary>Closes the file.</summary>
@@ -429,7 +448,7 @@ public sealed class XlsxReader : IAsyncDisposable
         }
 
         Dictionary<string, (string Type, string Target)> workbookRelationships = await XmlParts.ReadRelationshipsAsync(archive, Ooxml.RelationshipsPath(workbookPath), cancellationToken);
-        (List<(string Name, string RelationshipId, int SheetId, SheetVisibility Visibility)> declared, bool uses1904) = await ReadWorkbookAsync(workbookEntry, cancellationToken);
+        (List<(string Name, string RelationshipId, int SheetId, SheetVisibility Visibility)> declared, bool uses1904, IterativeCalculation? iteration) = await ReadWorkbookAsync(workbookEntry, cancellationToken);
         List<SheetPart> sheets = [];
         List<DeclaredSheet> declaredSheets = [];
 
@@ -465,8 +484,10 @@ public sealed class XlsxReader : IAsyncDisposable
             sheets.Add(new SheetPart(new SheetInfo(name, sheets.Count, visibility), path, relationshipId, sheetId));
         }
 
-        IReadOnlyList<string> sharedStrings = [];
+        (IReadOnlyList<string> Strings, IReadOnlyDictionary<int, RichText> Rich) sharedStrings = ([], new Dictionary<int, RichText>());
         StyleTable styles = StyleTable.Empty;
+        ZipArchiveEntry? stylesPart = null;
+        HashSet<int> checkboxes = [];
 
         foreach ((string type, string target) in workbookRelationships.Values)
         {
@@ -478,17 +499,34 @@ public sealed class XlsxReader : IAsyncDisposable
             }
             else if (Ooxml.IsRelationship(type, "styles") == true && XmlParts.TryFindEntry(archive, path, out ZipArchiveEntry? stylesEntry) == true)
             {
-                styles = await StyleTable.ReadAsync(stylesEntry, cancellationToken);
+                stylesPart = stylesEntry;
+            }
+            else if (FeaturePropertyBags.IsRelationship(type) == true && XmlParts.TryFindEntry(archive, path, out ZipArchiveEntry? bagsEntry) == true)
+            {
+                try
+                {
+                    checkboxes = FeaturePropertyBags.CheckboxComplements(await FeaturePropertyBags.LoadAsync(bagsEntry, cancellationToken));
+                }
+                catch (XmlException)
+                {
+                    // Damaged bags only cost the checkboxes; the cells keep their values.
+                }
             }
         }
 
-        return new XlsxReader(source, leaveOpen, archive, sheets, declaredSheets, sharedStrings, styles, uses1904, workbookPath);
+        if (stylesPart is not null)
+        {
+            styles = await StyleTable.ReadAsync(stylesPart, cancellationToken, checkboxes);
+        }
+
+        return new XlsxReader(source, leaveOpen, archive, sheets, declaredSheets, sharedStrings, styles, uses1904, workbookPath) { Iteration = iteration };
     }
 
-    private static async Task<(List<(string Name, string RelationshipId, int SheetId, SheetVisibility Visibility)> Sheets, bool Uses1904)> ReadWorkbookAsync(ZipArchiveEntry entry, CancellationToken cancellationToken)
+    private static async Task<(List<(string Name, string RelationshipId, int SheetId, SheetVisibility Visibility)> Sheets, bool Uses1904, IterativeCalculation? Iteration)> ReadWorkbookAsync(ZipArchiveEntry entry, CancellationToken cancellationToken)
     {
         List<(string, string, int, SheetVisibility)> sheets = [];
         bool uses1904 = false;
+        IterativeCalculation? iteration = null;
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
         using XmlReader reader = XmlParts.CreateReader(stream);
 
@@ -508,6 +546,13 @@ public sealed class XlsxReader : IAsyncDisposable
             {
                 string? date1904 = reader.GetAttribute("date1904");
                 uses1904 = date1904 is "1" or "true";
+
+                continue;
+            }
+
+            if (reader.Depth == 1 && XmlParts.IsElement(reader, "calcPr") == true && reader.GetAttribute("iterate") is "1" or "true")
+            {
+                iteration = IterativeCalculation.Read(reader.GetAttribute("iterateCount"), reader.GetAttribute("iterateDelta"));
 
                 continue;
             }
@@ -533,12 +578,13 @@ public sealed class XlsxReader : IAsyncDisposable
             }
         }
 
-        return (sheets, uses1904);
+        return (sheets, uses1904, iteration);
     }
 
-    private static async Task<IReadOnlyList<string>> ReadSharedStringsAsync(ZipArchiveEntry entry, long limit, CancellationToken cancellationToken)
+    private static async Task<(IReadOnlyList<string> Strings, IReadOnlyDictionary<int, RichText> Rich)> ReadSharedStringsAsync(ZipArchiveEntry entry, long limit, CancellationToken cancellationToken)
     {
         List<string> strings = [];
+        Dictionary<int, RichText> rich = [];
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
         using XmlReader reader = XmlParts.CreateReader(stream);
 
@@ -553,11 +599,18 @@ public sealed class XlsxReader : IAsyncDisposable
                     throw new InvalidDataException($"The file has more than {limit:N0} shared strings, the limit set in KalkylLimits.MaxSharedStrings.");
                 }
 
-                strings.Add(await XmlParts.ReadRichTextAsync(reader));
+                (string text, RichText? formatted) = await RichTextXml.ReadAsync(reader);
+
+                if (formatted is not null)
+                {
+                    rich[strings.Count] = formatted;
+                }
+
+                strings.Add(text);
             }
         }
 
-        return strings;
+        return (strings, rich);
     }
 }
 

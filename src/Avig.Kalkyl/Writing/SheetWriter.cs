@@ -28,8 +28,15 @@ public sealed class SheetWriter
     private bool started;
     private int lastColumn = -1;
 
-    internal SheetWriter(string name, int index, Stream entryStream, Writing.StyleRegistry styles, Func<string, bool> sheetExists)
+    /// <summary>The workbook's shared strings, or null when the text goes into the cells.</summary>
+    private readonly SharedStringTable? strings;
+
+    /// <summary>The workbook's pictures placed in cells.</summary>
+    private readonly CellPictureTable? pictures;
+    internal SheetWriter(string name, int index, Stream entryStream, Writing.StyleRegistry styles, Func<string, bool> sheetExists, SharedStringTable? strings = null, CellPictureTable? pictures = null)
     {
+        this.strings = strings;
+        this.pictures = pictures;
         Name = name;
         Index = index;
         this.entryStream = entryStream;
@@ -280,6 +287,26 @@ public sealed class SheetWriter
     public void AddConditionalFormat(string range, ConditionalFormat format)
     {
         AddConditionalFormat(ParseRange(range), format);
+    }
+
+    /// <summary>
+    /// Adds a data validation to a range: what may be typed into the cells in Excel. Can be called
+    /// at any time before the sheet is finished.
+    /// </summary>
+    /// <param name="range">The cells, for example <c>B2:B100</c>.</param>
+    /// <param name="rule">The rule.</param>
+    public void AddDataValidation(CellRange range, DataValidation rule)
+    {
+        ThrowIfFinished();
+        extras.AddDataValidation(range, rule);
+    }
+
+    /// <summary>Adds a data validation to a range given in A1 notation, such as <c>B2:B100</c>.</summary>
+    /// <param name="range">The cells.</param>
+    /// <param name="rule">The rule.</param>
+    public void AddDataValidation(string range, DataValidation rule)
+    {
+        AddDataValidation(ParseRange(range), rule);
     }
 
     /// <summary>
@@ -612,7 +639,7 @@ public sealed class SheetWriter
             }
 
             int styleIndex = styles.GetIndex(cell.Style, CellXml.DefaultFormat(cell.Value));
-            await CellXml.WriteCellAsync(xml, cell, CellAddress.ColumnName(column) + rowNumber, styleIndex, false);
+            await CellXml.WriteCellAsync(xml, cell, CellAddress.ColumnName(column) + rowNumber, styleIndex, false, default, styles.BaseFont, strings, pictures);
 
             if (column > lastColumn)
             {
@@ -654,6 +681,7 @@ public sealed class SheetWriter
             await ConditionalFormatXml.WriteAsync(xml, extras.ConditionalFormats, styles, 1);
         }
 
+        await DataValidationXml.WriteAsync(xml, extras.Validations, null);
         if (extras.Hyperlinks.Count > 0)
         {
             await SheetXml.WriteHyperlinksAsync(xml, extras.Hyperlinks, ExternalLinkIds());

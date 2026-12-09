@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace Avig.Kalkyl;
 
 /// <summary>Writing and reading lists of <see cref="KalkylRowAttribute"/> types.</summary>
-public static class KalkylMapping
+public static partial class KalkylMapping
 {
     /// <summary>
     /// Writes a header row and one row per item. On an empty sheet the header is bold and
@@ -134,6 +134,12 @@ public static class KalkylMapping
             }
         }
 
+        return MatchNames(found, columns, $"The header in row {header.Index + 1} of '{sheetName}'");
+    }
+
+    /// <summary>The sheet column of each mapping column (-1 when missing), from the headers found and their columns.</summary>
+    private static Result<int[]> MatchNames(Dictionary<string, int> found, IReadOnlyList<KalkylColumnInfo> columns, string where)
+    {
         int[] sheetColumns = new int[columns.Count];
         List<string> missing = [];
 
@@ -158,7 +164,7 @@ public static class KalkylMapping
         {
             string headers = string.Join(", ", found.Keys.Select(key => "'" + key + "'"));
 
-            return Result<int[]>.Invalid($"The header in row {header.Index + 1} of '{sheetName}' lacks the required column(s) {string.Join(", ", missing)}. It has {headers}.");
+            return Result<int[]>.Invalid($"{where} lacks the required column(s) {string.Join(", ", missing)}. It has {headers}.");
         }
 
         return sheetColumns;

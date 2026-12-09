@@ -52,6 +52,13 @@ public class RoundTripTests
     {
         await using MemoryStream file = await TestFiles.WriteAsync(async writer =>
         {
+            writer.Properties.Title = "Alla funktioner";
+            writer.Properties.Company = "Exempel";
+            writer.Properties.HyperlinkBase = "https://example.com/";
+            writer.Properties.Created = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+            writer.Properties.SetCustom("Version", 2.5);
+            writer.Properties.SetCustom("Granskad", true);
+            writer.Properties.SetCustom("Datum", new DateTime(2026, 12, 9));
             SheetWriter customers = await TestFiles.AddSheetAsync(writer, "Kunder & 'år' 2026");
             customers.SetColumnWidth(0, 30);
             customers.SetColumnWidth(2, 12.5);
@@ -62,9 +69,10 @@ public class RoundTripTests
             await customers.WriteRowAsync([Cell.Of("Lång text som bryts").Wrap().Align(VerticalAlignment.Top), new DateTime(2026, 1, 2, 8, 30, 0), Cell.Of(-5).FontColor("#C00000").Italic().Underline()]);
             await customers.WriteRowAsync([Cell.Of("Summa").Bold(), Cell.Empty, Cell.FromFormula("=SUM(C2:C3)", 1229.5).Bold()]);
             await customers.WriteRowAsync([]);
-            await customers.WriteRowAsync([Cell.Of("Arial 14").Font("Arial").FontSize(14), true, CellValue.Error("#N/A"), Cell.FromFormula("A1&\"!\"")]);
+            await customers.WriteRowAsync([Cell.Of("Arial 14").Font("Arial").FontSize(14), true, CellValue.Error("#N/A"), Cell.FromFormula("A1&\"!\""), Cell.Of(true).Checkbox(), Cell.FromFormula("SUM(B:.B)+PERCENTOF(1,2)")]);
             customers.AddConditionalFormat("C2:C4", ConditionalFormat.WhenCell(ComparisonOperator.LessThan, 0, new Style { FontColor = "#9C0006", Background = "#FFC7CE", NumberFormat = "0.0" }));
             customers.AddConditionalFormat("C2:C4", ConditionalFormat.IconSet(IconSetKind.ThreeArrows));
+            customers.AddDataValidation("B2:B4", DataValidation.List("Ja", "Nej") with { InputTitle = "Val", Alert = ValidationAlert.Warning });
             Assert.True(customers.AddSparklines(new Sparklines(SparklineType.Column, "C2:C4") { ShowNegative = true, Maximum = 2000 }, "D2").IsSuccess(out _, out _));
             Assert.True(customers.AddChart(new Chart(ChartType.Column) { Title = "Belopp", Series = [new ChartSeries("Belopp", "C2:C3", "A2:A3")] }, "F2:L16").IsSuccess(out _, out _));
             customers.AddPicture(DrawingTests.PngPicture(), "N2");
@@ -115,8 +123,10 @@ public class RoundTripTests
             fourth.Protect(new SheetProtection { Password = "x", Sort = true });
             await fourth.WriteRowAsync(["Rubrik", Cell.Of(1).Unlock()], new RowOptions { Height = 24 });
             await fourth.WriteRowAsync(["Del"], new RowOptions { OutlineLevel = 1, Hidden = true });
-            await fourth.WriteRowAsync(["Summa"], new RowOptions { Collapsed = true });
+            await fourth.WriteRowAsync(["Summa", Cell.FromRichText(new RichText(new RichTextRun("m"), new RichTextRun("2") { Superscript = true, FontColor = "#C00000" }))], new RowOptions { Collapsed = true });
+            await fourth.WriteRowAsync([Cell.Of("Rubrik").Named(NamedStyle.Heading2), Cell.Of("Tema").FontColor(ThemeColors.Accent3).Background(ThemeColors.Background2)]);
             Assert.True(fourth.AddNote("A1", new Note("Anteckning") { Author = "Test" }).IsSuccess(out _, out _));
+            fourth.AddDataValidation("C1:C5", DataValidation.NotBetween(ValidationType.Date, "TODAY()", "TODAY()+7"));
             Assert.True(fourth.AddComment("B3", new Comment("Granskare", "Stämmer summan?") { Replies = [new CommentReply("Skribent", "Ja")] }).IsSuccess(out _, out _));
             Assert.True(fourth.MergeCells("D1:F2").IsSuccess(out _, out _));
             writer.Protection = new WorkbookProtection { Password = "y" };
