@@ -114,9 +114,10 @@ public class CompatibilityFindingsTests
     }
 
     [Fact]
-    public void CHOOSE_with_an_index_out_of_range_in_the_array_is_VALUE()
+    public void CHOOSE_with_an_index_out_of_range_in_the_array_is_VALUE_in_its_place()
     {
-        Assert.Equal(CellValue.Error("#VALUE!"), Formula.Evaluate("=INDEX(CHOOSE({1,3},A1:A2,B1:B2),1,1)", ("A1", 1)));
+        Assert.Equal((CellValue)1, Formula.Evaluate("=INDEX(CHOOSE({1,3},A1:A2,B1:B2),1,1)", ("A1", 1)));
+        Assert.Equal(CellValue.Error("#VALUE!"), Formula.Evaluate("=INDEX(CHOOSE({1,3},A1:A2,B1:B2),1,2)", ("A1", 1)));
     }
 
     private static readonly (string Address, CellValue Value)[] Database =

@@ -135,6 +135,7 @@ internal static class DocumentLoader
         try
         {
             book.Pivots.Loaded = await PivotReader.LoadAsync(book, reader, cancellationToken);
+            book.TableList.RememberHeadings();
         }
         catch (XmlException)
         {
@@ -158,6 +159,7 @@ internal static class DocumentLoader
 
         // Loading is not a change; the formula engine starts from a clean slate.
         book.ChangedCells.Clear();
+        book.EverythingChanged = false;
 
         return Result.Success();
     }
@@ -197,12 +199,24 @@ internal static class DocumentLoader
 
         // Only the names in <definedNames>, the element the saver copies them from (see ReadWorkbookAsync).
         string section = string.Empty;
+        int sections = 0;
 
         while (xml.EOF == false)
         {
             if (xml.NodeType == XmlNodeType.Element && xml.Depth == 1)
             {
                 section = xml.LocalName;
+
+                if (section == "definedNames")
+                {
+                    sections++;
+                }
+
+                // A damaged file can have the list twice; the saver writes the first one.
+                if (sections > 1)
+                {
+                    return;
+                }
             }
 
             if (section != "definedNames" || xml.Depth != 2 || XmlParts.IsElement(xml, "definedName") == false)
@@ -221,6 +235,12 @@ internal static class DocumentLoader
             }
 
             string formula = await xml.ReadElementContentAsStringAsync();
+
+            // The name of a sheet that is not there is not a name of the workbook, and is left out when it is saved.
+            if (sheetIndex >= reader.DeclaredSheets.Count || (scope == -2 && reader.DeclaredSheets[sheetIndex].Kind.Length == 0))
+            {
+                continue;
+            }
 
             if (name is not null && formula.Length > 0)
             {
@@ -295,6 +315,8 @@ internal static class DocumentLoader
         }
 
         List<ColumnRange> columns = [];
+        bool rowsRead = false;
+        HashSet<string> elements = new(StringComparer.Ordinal);
         List<CellRange> merges = [];
         int frozenRows = 0;
         int frozenColumns = 0;
@@ -321,10 +343,12 @@ internal static class DocumentLoader
                 continue;
             }
 
+            elements.Add(xml.LocalName);
+
             switch (xml.LocalName)
             {
                 case "cols":
-                    columns = ReadColumns((XElement)await XNode.ReadFromAsync(xml, cancellationToken));
+                    columns = ReadColumns((XElement)await XNode.ReadFromAsync(xml, cancellationToken), book.Styles);
 
                     break;
 
@@ -371,7 +395,8 @@ internal static class DocumentLoader
 
                     break;
 
-                case "sheetData":
+                case "sheetData" when rowsRead == false:
+                    rowsRead = true;
                     await ReadSheetDataAsync(xml, context, fragmentContext, cells, rowAttributes, budget, cancellationToken);
 
                     break;
@@ -385,6 +410,7 @@ internal static class DocumentLoader
 
         SheetSource source = new(part.Path, part.RelationshipId, part.SheetId, sheetNamespace, columns, frozenRows, frozenColumns, autoFilter, part.Info.Visibility, tabSelected)
         {
+            Elements = elements,
             View = view with { TabColor = tabColor },
             SummaryBelow = summaryBelow,
             FilterRange = filterRange,
@@ -471,7 +497,7 @@ internal static class DocumentLoader
             int rowIndex = CellXml.RowIndex(xml, previousRow, context);
 
             previousRow = rowIndex;
-            rowAttributes.Add((rowIndex, ReadRowAttributes(xml)));
+            rowAttributes.Add((rowIndex, ReadRowAttributes(xml, context.Styles)));
 
             if (xml.IsEmptyElement == true)
             {
@@ -493,6 +519,7 @@ internal static class DocumentLoader
                     continue;
                 }
 
+                string? reference = xml.GetAttribute("r");
                 rawText.Clear();
                 copier.WriteNode(xml, true);
                 copier.Flush();
@@ -508,6 +535,22 @@ internal static class DocumentLoader
                 previousColumn = parsed.Column;
                 string? kept = raw;
 
+                // A cell may leave out its address, or have a damaged one, and is then the one after the cell before it in the
+                // file. That cell may be gone or another one when the sheet is saved, so the address is written out.
+                if (CellAddress.TryParse(reference, out CellAddress written) == false || written.Row != rowIndex || written.Column != parsed.Column)
+                {
+                    kept = WithAddress(raw, new CellAddress(rowIndex, parsed.Column));
+                }
+
+                int styleIndex = parsed.StyleIndex;
+
+                // A format that is not in the file (a damaged one) would become the first one added to it.
+                if (styleIndex > 0 && styleIndex >= context.Styles.CellFormatCount)
+                {
+                    styleIndex = 0;
+                    kept = null;
+                }
+
                 if (parsed.SharedFormula == true)
                 {
                     kept = null;
@@ -516,13 +559,13 @@ internal static class DocumentLoader
                 Cell cell = parsed.Cell;
 
                 // A picture the file placed in the cell: the cell shows it, and is written back as it was while unchanged.
-                if (context.Pictures.Count > 0 && cell.Formula is null && TryValueMetadata(raw, out int vm) == true && context.Pictures.TryGetValue(vm, out Picture? picture) == true)
+                if (context.Pictures.Count > 0 && cell.Formula is null && cell.Value.TryGetError(out string? code) == true && code == "#VALUE!" && TryValueMetadata(raw, out int vm) == true && context.Pictures.TryGetValue(vm, out Picture? picture) == true)
                 {
                     cell = Cell.FromPicture(picture).WithStyle(cell.Style);
                 }
 
                 budget.Take();
-                cells.Add((rowIndex, parsed.Column, new CellEntry(cell, kept, parsed.StyleIndex, true)));
+                cells.Add((rowIndex, parsed.Column, new CellEntry(cell, kept, styleIndex, true)));
             }
 
             xml.Read();
@@ -531,8 +574,26 @@ internal static class DocumentLoader
         xml.Read();
     }
 
+    /// <summary>A cell's XML, as the sheet's copier wrote it, with this address in place of the one it has or lacks.</summary>
+    private static string WithAddress(string raw, CellAddress address)
+    {
+        // The writer escapes > and " in attributes, so the first > ends the tag, and r=" after a space is the attribute.
+        int end = raw.IndexOf('>', StringComparison.Ordinal);
+        int at = raw.IndexOf(" r=\"", 0, end, StringComparison.Ordinal);
+
+        if (at >= 0)
+        {
+            int close = raw.IndexOf('"', at + 4);
+            raw = raw.Remove(at, close + 1 - at);
+        }
+
+        int name = raw.AsSpan().IndexOfAny(" />");
+
+        return raw.Insert(name, " r=\"" + address + "\"");
+    }
+
     /// <summary>The row's attributes except r (rewritten) and spans (only a hint, and it may no longer be right).</summary>
-    private static List<(string, string, string, string)> ReadRowAttributes(XmlReader xml)
+    private static List<(string, string, string, string)> ReadRowAttributes(XmlReader xml, StyleTable styles)
     {
         List<(string, string, string, string)> attributes = [];
 
@@ -542,7 +603,7 @@ internal static class DocumentLoader
             {
                 bool isDeclaration = string.Equals(xml.Prefix, "xmlns", StringComparison.Ordinal) == true || (xml.Prefix.Length == 0 && string.Equals(xml.LocalName, "xmlns", StringComparison.Ordinal) == true);
 
-                if (isDeclaration == false && (xml.Prefix.Length > 0 || (xml.LocalName != "r" && xml.LocalName != "spans")))
+                if (isDeclaration == false && (xml.Prefix.Length > 0 || (xml.LocalName != "r" && xml.LocalName != "spans" && (xml.LocalName != "s" || styles.Has(xml.Value) == true))))
                 {
                     attributes.Add((xml.Prefix, xml.LocalName, xml.NamespaceURI, xml.Value));
                 }
@@ -555,7 +616,7 @@ internal static class DocumentLoader
         return attributes;
     }
 
-    private static List<ColumnRange> ReadColumns(XElement cols)
+    private static List<ColumnRange> ReadColumns(XElement cols, StyleTable styles)
     {
         List<ColumnRange> columns = [];
 
@@ -577,6 +638,7 @@ internal static class DocumentLoader
 
             List<KeyValuePair<string, string>> others = col.Attributes()
                 .Where(attribute => attribute.IsNamespaceDeclaration == false && attribute.Name.LocalName is not ("min" or "max" or "width" or "customWidth"))
+                .Where(attribute => attribute.Name.LocalName != "style" || styles.Has(attribute.Value) == true)
                 .Select(attribute => new KeyValuePair<string, string>(attribute.Name.LocalName, attribute.Value))
                 .ToList();
 
@@ -681,6 +743,17 @@ internal static class DocumentLoader
 
         double.TryParse((string?)pane.Attribute("xSplit"), NumberStyles.Float, CultureInfo.InvariantCulture, out double columns);
         double.TryParse((string?)pane.Attribute("ySplit"), NumberStyles.Float, CultureInfo.InvariantCulture, out double rows);
+
+        // Panes frozen beyond the sheet, in a damaged file, freeze nothing.
+        if ((rows < CellAddress.MaxRows) == false)
+        {
+            rows = 0;
+        }
+
+        if ((columns < CellAddress.MaxColumns) == false)
+        {
+            columns = 0;
+        }
 
         return ((int)rows, (int)columns, selected);
     }

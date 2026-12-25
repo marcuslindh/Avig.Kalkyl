@@ -149,11 +149,11 @@ public sealed partial class Worksheet
     /// <see cref="AutoFilter"/> on, and hides the rows below the heading row whose cells in this column
     /// do not pass, together with the other filtered columns' criteria. Cells are compared as they
     /// show (numbers in their format); formulas by their last calculated values. The rows are hidden
-    /// now: filter again after the data changes.
+    /// now: filter again after the data changes. The first call replaces the filter an opened file has on the sheet.
     /// </summary>
     /// <param name="column">The column, 0-based, inside the filter (from A to the last column with a cell).</param>
     /// <param name="criteria">What the column shows.</param>
-    /// <returns>Success, or Invalid when the sheet has no data or the column is outside it.</returns>
+    /// <returns>Success, Invalid when the sheet has no data or the column is outside it, or Conflict when it has a table, which has a filter of its own.</returns>
     public Result Filter(int column, FilterCriteria criteria)
     {
         ArgumentNullException.ThrowIfNull(criteria);
@@ -163,6 +163,14 @@ public sealed partial class Worksheet
             return Result.Invalid($"Column {CellAddress.ColumnName(column)} is not inside the sheet's data (A1 to {CellAddress.ColumnName(Math.Max(0, ColumnCount - 1))}{RowCount}); a filter needs a heading row and data under it.");
         }
 
+        Result covered = CheckFilterCoversNoTable();
+
+        if (covered.IsFailure(out _, out _) == true)
+        {
+            return covered;
+        }
+
+        ShowRowsOfFileFilter();
         AutoFilter = true;
         filters[column] = criteria;
         ApplyFilters();
@@ -170,11 +178,20 @@ public sealed partial class Worksheet
         return Result.Success();
     }
 
-    /// <summary>Takes the criteria away from every column and shows the rows the filters hid. <see cref="AutoFilter"/> stays on.</summary>
+    /// <summary>
+    /// Takes the criteria away from every column and shows the rows the filters hid, also those of a filter an
+    /// opened file has on the sheet. <see cref="AutoFilter"/> stays on.
+    /// </summary>
     public void ClearFilters()
     {
+        ShowRowsOfFileFilter();
         filters.Clear();
-        ApplyFilters();
+
+        // The file's own filter keeps its cells: only its criteria are left out when the sheet is saved.
+        if (FileFilterRange is null || FilterChanged == true)
+        {
+            ApplyFilters();
+        }
     }
 
     /// <summary>
@@ -193,13 +210,92 @@ public sealed partial class Worksheet
             return false;
         }
 
-        if (Source?.FilterRange is CellRange range && row > range.First.Row && row <= range.Last.Row)
+        if (FileFilterRange is CellRange range && row > range.First.Row && row <= range.Last.Row)
         {
             return true;
         }
 
         return Workbook.Pivots.Loaded.Tables.Values.Any(table => table.Sheet == Name && row > table.Range.First.Row && row <= table.Range.Last.Row) == true;
     }
+
+    /// <summary>The rows a filter hid, and the columns it looks at, are other ones when rows or columns are put in or taken out before them.</summary>
+    private void MoveFilter(FormulaMover.Change change)
+    {
+        if (change.Rows == true)
+        {
+            List<int> hidden = [.. filteredRows];
+            filteredRows.Clear();
+
+            foreach (int row in hidden)
+            {
+                if (FormulaMover.TryMoveIndex(row, change, out int moved) == true)
+                {
+                    filteredRows.Add(moved);
+                }
+            }
+
+            return;
+        }
+
+        List<KeyValuePair<int, FilterCriteria>> columnsFiltered = [.. filters];
+        filters.Clear();
+
+        foreach ((int column, FilterCriteria criteria) in columnsFiltered)
+        {
+            if (FormulaMover.TryMoveIndex(column, change, out int moved) == true)
+            {
+                filters[moved] = criteria;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The file's own criteria are left out as soon as the sheet's filter is changed here, and the rows they hid are
+    /// shown: a hidden row under a filter without criteria could not be shown with the filter's buttons.
+    /// </summary>
+    private void ShowRowsOfFileFilter()
+    {
+        if (FileFilterCleared == true || FileFilterRange is not CellRange range)
+        {
+            return;
+        }
+
+        FileFilterCleared = true;
+
+        if (FileElements("autoFilter").Any(element => element.Elements().Any(child => child.Name.LocalName == "filterColumn") == true) == false)
+        {
+            return;
+        }
+
+        foreach (int row in rows.Between(range.First.Row + 1, range.Last.Row).Select(pair => pair.Key).ToList())
+        {
+            if (IsRowHidden(row) == true)
+            {
+                SetRowHidden(row, false);
+            }
+        }
+
+        Workbook.MarkChanged();
+    }
+
+    /// <summary>Conflict when the sheet has a table, which a filter over the whole sheet would cover.</summary>
+    private Result CheckFilterCoversNoTable()
+    {
+        TableDefinition? table = Workbook.Pivots.Loaded.TableDefinitions.Values.FirstOrDefault(table => ReferenceEquals(table.Sheet, this) == true);
+
+        if (table is null)
+        {
+            return Result.Success();
+        }
+
+        return Result.Conflict($"The sheet '{Name}' has the table '{table.Name}' at {table.Range}, which has filter buttons of its own. Excel does not open a file where the sheet's filter covers a table.");
+    }
+
+    /// <summary>The cells the filter of the opened file is over, where they are now; null without one.</summary>
+    internal CellRange? FileFilterRange { get; private set; }
+
+    /// <summary>Whether the criteria of the file's filter are left out when the sheet is saved.</summary>
+    internal bool FileFilterCleared { get; private set; }
 
     /// <summary>Hides the rows that do not pass every filtered column, and shows those that do and were hidden by a filter.</summary>
     private void ApplyFilters()

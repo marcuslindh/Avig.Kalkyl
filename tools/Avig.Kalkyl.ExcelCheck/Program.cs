@@ -259,7 +259,13 @@ internal static class Program
             }
 
             Worksheet first = book.Sheets[0];
-            first[first.RowCount, 0] = Cell.Of("Avig.Kalkyl").Bold();
+
+            // One of the LibreOffice files has a cell in the last row there is.
+            if (first.RowCount < CellAddress.MaxRows)
+            {
+                first[first.RowCount, 0] = Cell.Of("Avig.Kalkyl").Bold();
+            }
+
             await book.RecalculateAsync(RecalculationScope.All);
 
             if ((await book.SaveAsync(Path.Combine(target, Path.GetFileName(file)))).IsSuccess(out _, out _) == true)
@@ -665,6 +671,13 @@ internal static class Program
             // data bar of their own: added next to whatever drawings and rules the file has.
             Worksheet first = book.Sheets[0];
             int top = first.RowCount + 1;
+
+            // One of the LibreOffice files has a cell in the last row there is.
+            if (top + 14 >= CellAddress.MaxRows)
+            {
+                continue;
+            }
+
             first[top, 0] = Cell.Of("Avig.Kalkyl").Bold();
 
             for (int index = 0; index < 3; index++)

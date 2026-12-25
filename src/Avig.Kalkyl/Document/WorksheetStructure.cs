@@ -104,7 +104,7 @@ public sealed partial class Worksheet
                 return Result.Invalid($"The columns of the table '{tableName}' from the file cannot be inserted or deleted yet; only columns outside it.");
             }
 
-            if (change.Count < 0 && (FormulaMover.TryMoveRange(table.Range, change, out CellRange moved) == false || (table.HeaderRows == 1 && FormulaMover.TryMoveIndex(table.Range.First.Row, change, out _) == false) || moved.Last.Row - moved.First.Row + 1 - table.HeaderRows - table.TotalsRows < 1))
+            if (change.Count < 0 && (FormulaMover.TryMoveRange(table.Range, change, out CellRange moved) == false || (change.Rows == true && table.HeaderRows == 1 && FormulaMover.TryMoveIndex(table.Range.First.Row, change, out _) == false) || moved.Last.Row - moved.First.Row + 1 - table.HeaderRows - table.TotalsRows < 1))
             {
                 return Result.Invalid($"Deleting these {what} would take the heading row or all the data of the table '{tableName}'.");
             }
@@ -116,6 +116,7 @@ public sealed partial class Worksheet
         }
 
         MoveCells(change);
+        Workbook.EverythingChanged = true;
 
         // Where a table taken away was follows its cells too, for the file's defined names that refer to it.
         for (int index = 0; index < Workbook.RemovedTables.Count; index++)
@@ -201,6 +202,12 @@ public sealed partial class Worksheet
             Workbook.TableList.Register(table);
         }
 
+        // Columns put into a table get their headings at once, as in Excel, and not when the workbook is saved.
+        if (change.Rows == false && change.Count > 0)
+        {
+            Workbook.TableList.Refresh();
+        }
+
         if (change.Rows == false)
         {
             columns.Move(change);
@@ -209,7 +216,23 @@ public sealed partial class Worksheet
 
         OutlineChanged = true;
 
-        if (autoFilter == true)
+        MoveFilter(change);
+
+        // The filter of the file moves with its cells; one made here covers the sheet when it is saved.
+        if (FileFilterRange is CellRange filtered)
+        {
+            if (FormulaMover.TryMoveRange(filtered, change, out CellRange movedFilter) == true)
+            {
+                FileFilterRange = movedFilter;
+            }
+            else
+            {
+                FileFilterRange = null;
+                autoFilter = false;
+                FilterChanged = true;
+            }
+        }
+        else if (autoFilter == true)
         {
             FilterChanged = true;
         }
@@ -487,6 +510,12 @@ public sealed partial class Worksheet
     /// <summary>What on this sheet, or pointing to it, cannot follow the change yet; empty when nothing.</summary>
     private string Blocker()
     {
+        // What the file has is moved by the name of its sheet, so with two of one name the wrong things would move.
+        if (Workbook.Sheets.Count(sheet => string.Equals(sheet.Name, Name, StringComparison.OrdinalIgnoreCase)) > 1)
+        {
+            return "the file is damaged and has two sheets with that name";
+        }
+
         foreach (Worksheet sheet in Workbook.Sheets)
         {
             foreach (DrawingItem item in sheet.extras.Drawings.Where(item => item.Chart is not null))

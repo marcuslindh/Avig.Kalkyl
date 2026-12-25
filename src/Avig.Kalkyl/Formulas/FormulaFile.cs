@@ -9,7 +9,7 @@ namespace Avig.Kalkyl.Formulas;
 /// is <c>_xlfn.ANCHORARRAY(A1)</c>. Without them Excel shows #NAME? until the formula is typed
 /// again. The formula engine reads both forms, so a formula from a file keeps working.
 /// </summary>
-internal static class FormulaFile
+internal static partial class FormulaFile
 {
     /// <summary>The functions Excel writes with _xlfn.: those added in Excel 2010 and later.</summary>
     private static readonly HashSet<string> Future = new(StringComparer.Ordinal)
@@ -246,6 +246,31 @@ internal static class FormulaFile
 
         return text;
     }
+
+    /// <summary>
+    /// The formula without the prefixes, as the formula bar shows it; <see cref="ToFile"/> puts them back. Texts and
+    /// quoted sheet names are left alone, and so is <c>_xlfn._TRO_ALL</c> (A1:.A9), which is only read with its prefix.
+    /// </summary>
+    public static string WithoutPrefixes(string formula)
+    {
+        if (formula.Contains("_xl", StringComparison.OrdinalIgnoreCase) == false)
+        {
+            return formula;
+        }
+
+        return Prefixes().Replace(formula, match =>
+        {
+            if (match.Value[0] is '"' or '\'')
+            {
+                return match.Value;
+            }
+
+            return string.Empty;
+        });
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("\"[^\"]*\"|'[^']*'|(?<![\\w.])(?:_xlfn\\.(?!_TRO_)(?:_xlws\\.)?|_xlpm\\.|_xleta\\.)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex Prefixes();
 
     /// <summary>
     /// The names LET and LAMBDA give in the formula: an argument that is a name alone, in LET at

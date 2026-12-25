@@ -556,6 +556,12 @@ internal static class StatisticalFunctionsInference
             return Value.NA;
         }
 
+        // One value is too few, also when the deviation is given.
+        if (numbers.Count < 2)
+        {
+            return Value.Div0;
+        }
+
         double deviation;
 
         if (call.IsMissing(2) == false)
@@ -572,11 +578,6 @@ internal static class StatisticalFunctionsInference
         }
         else
         {
-            if (numbers.Count < 2)
-            {
-                return Value.Div0;
-            }
-
             deviation = Math.Sqrt(StatisticalFunctions.SumOfSquares(numbers) / (numbers.Count - 1));
 
             if (deviation == 0)

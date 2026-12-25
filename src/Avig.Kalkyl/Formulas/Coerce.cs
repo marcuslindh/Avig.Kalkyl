@@ -65,6 +65,30 @@ internal static class Coerce
         }
     }
 
+    /// <summary>To text as <see cref="ToText(Value)"/>, a number with the decimal separator of the workbook's culture, as Excel does.</summary>
+    public static Value ToText(Value value, TextConversion conversion)
+    {
+        if (value.Kind != ValueKind.Number)
+        {
+            return ToText(value);
+        }
+
+        return Value.FromText(NumberText(value, conversion));
+    }
+
+    /// <summary>A value as text, a number with the decimal separator of the workbook's culture.</summary>
+    public static string NumberText(Value value, TextConversion conversion)
+    {
+        string text = value.ToString();
+
+        if (value.Kind != ValueKind.Number)
+        {
+            return text;
+        }
+
+        return text.Replace(".", conversion.Culture.NumberFormat.NumberDecimalSeparator, StringComparison.Ordinal);
+    }
+
     /// <summary>To a boolean: numbers are TRUE unless 0, text must be TRUE or FALSE, blank is FALSE.</summary>
     public static Value ToBool(Value value)
     {

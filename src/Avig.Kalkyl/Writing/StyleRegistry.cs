@@ -21,6 +21,8 @@ internal sealed class StyleRegistry
     private readonly string baseFontName;
     private readonly double baseFontSize;
     private readonly int fontBase;
+    private const string NoFill = "<fill><patternFill patternType=\"none\" /></fill>";
+    private const string NoBorder = "<border><left /><right /><top /><bottom /><diagonal /></border>";
     private readonly int fillBase;
     private readonly int formatBase;
     private readonly int differentialBase;
@@ -51,6 +53,9 @@ internal sealed class StyleRegistry
     private readonly Dictionary<NamedStyle, NamedEntry> namedEntries = [];
     private readonly IReadOnlyList<(string Name, int XfId, int BuiltinId)> fileNamedStyles = [];
     private readonly IReadOnlyList<(int FormatId, int FontId, int FillId, int BorderId)> fileStyleFormats = [];
+    private readonly IReadOnlySet<string> fileLists = new HashSet<string>();
+    private readonly bool plainFill = true;
+    private readonly bool plainBorder = true;
     private readonly bool canAddNamed = true;
     private readonly string majorFontName;
     private int nextCustomFormatId;
@@ -95,6 +100,55 @@ internal sealed class StyleRegistry
         differentialBase = original.DifferentialFormatCount;
         nextCustomFormatId = Math.Max(NumberFormats.FirstCustomId, original.MaxFormatId + 1);
         styleIndexes[(Style.Default, null)] = 0;
+        fileLists = original.Lists;
+        plainFill = original.HasPlainFill;
+        plainBorder = original.HasPlainBorder;
+
+        // Index 0 is the default in every list. In a damaged file that lacks one, what is added first would become it.
+        if (fontBase == 0)
+        {
+            FontKey defaultFont = new(false, false, false, null, baseFontSize, baseFontName);
+            fonts.Add(defaultFont);
+            fontIds[defaultFont] = 0;
+        }
+
+        if (fillBase == 0)
+        {
+            fills.Add(NoFill);
+            fills.Add("<fill><patternFill patternType=\"gray125\" /></fill>");
+        }
+
+        if (borderBase == 0)
+        {
+            borders.Add(NoBorder);
+        }
+
+        if (formatBase == 0)
+        {
+            int fontId = 0;
+            int fillId = 0;
+            int borderId = 0;
+
+            if (original.HasPlainFont == false)
+            {
+                fontId = FontId(new FontKey(false, false, false, null, baseFontSize, baseFontName));
+            }
+
+            if (plainFill == false)
+            {
+                fillId = FillId(NoFill);
+            }
+
+            if (plainBorder == false)
+            {
+                borderId = BorderId(NoBorder);
+            }
+
+            CellFormat defaultFormat = new(fontId, fillId, 0, HorizontalAlignment.General, VerticalAlignment.Bottom, false, false, false) { BorderId = borderId };
+
+            formats.Add(defaultFormat);
+            formatIndexes[defaultFormat] = 0;
+        }
     }
 
     /// <summary>The workbook's default font, which a run of formatted text takes what the cell's style leaves out from.</summary>
@@ -164,12 +218,20 @@ internal sealed class StyleRegistry
         {
             fillId = FillId(style.Background);
         }
+        else if (fillId == 0 && plainFill == false)
+        {
+            fillId = FillId(NoFill);
+        }
 
         int borderId = named.BorderId;
 
         if (style.Border is CellBorder border && border.IsEmpty == false)
         {
             borderId = BorderId(BorderXml(border));
+        }
+        else if (borderId == 0 && plainBorder == false)
+        {
+            borderId = BorderId(NoBorder);
         }
 
         int formatId = GetFormatId(format);
@@ -562,10 +624,9 @@ internal sealed class StyleRegistry
     {
         await original.MoveToContentAsync();
         await xml.WriteStartDocumentAsync(true);
-        await xml.WriteStartElementAsync(original.Prefix, original.LocalName, original.NamespaceURI);
-        await xml.WriteAttributesAsync(original, true);
-        bool numFormatsWritten = customFormats.Count == 0;
-        bool differentialWritten = differentialFormats.Count == 0;
+        await RootXml.WriteStartAsync(xml, original);
+        int next = 0;
+        HashSet<string> copied = new(StringComparer.Ordinal);
 
         if (original.IsEmptyElement == false)
         {
@@ -580,91 +641,78 @@ internal sealed class StyleRegistry
                     continue;
                 }
 
-                // A file without dxfs gets one where the schema puts it: after cellStyles, before these.
-                if (differentialWritten == false && original.LocalName is "tableStyles" or "colors" or "extLst")
+                string name = original.LocalName;
+                int position = Array.IndexOf(ListOrder, name);
+
+                if (position < 0 && name is "tableStyles" or "colors" or "extLst")
                 {
-                    await WriteDifferentialListAsync(xml);
-                    differentialWritten = true;
+                    position = ListOrder.Length;
                 }
 
-                switch (original.LocalName)
+                next = await WriteMissingListsAsync(xml, next, position);
+
+                if (Array.IndexOf(ListOrder, name) < 0)
                 {
-                    case "dxfs":
-                        await CopyListAsync(original, xml, differentialFormats.Count, WriteDifferentialFormatsAsync);
-                        differentialWritten = true;
-
-                        break;
-
-                    case "numFmts":
-                        await CopyListAsync(original, xml, customFormats.Count, WriteCustomFormatsAsync);
-                        numFormatsWritten = true;
-
-                        break;
-
-                    case "fonts":
-                        await WriteMissingFormatsAsync(xml, numFormatsWritten);
-                        numFormatsWritten = true;
-                        await CopyListAsync(original, xml, fonts.Count, WriteFontsAsync);
-
-                        break;
-
-                    case "fills":
-                        await CopyListAsync(original, xml, fills.Count, WriteFillsAsync);
-
-                        break;
-
-                    case "cellXfs":
-                        await CopyListAsync(original, xml, formats.Count, WriteCellFormatsAsync);
-
-                        break;
-
-                    case "borders":
-                        await CopyListAsync(original, xml, borders.Count, WriteBordersAsync);
-
-                        break;
-
-                    case "cellStyleXfs":
-                        await CopyListAsync(original, xml, styleFormats.Count, WriteStyleFormatsAsync);
-
-                        break;
-
-                    case "cellStyles":
-                        await CopyListAsync(original, xml, namedStyles.Count, WriteNamedStylesAsync);
-
-                        break;
-
-                    default:
-                        await xml.WriteNodeAsync(original, true);
-
-                        break;
+                    await xml.WriteNodeAsync(original, true);
+                }
+                else if (copied.Add(name) == true)
+                {
+                    (int count, Func<XmlWriter, Task> write) = Added(name);
+                    await CopyListAsync(original, xml, count, write);
+                }
+                else
+                {
+                    // The second list with a name (a damaged file) was not read, and nothing refers to it.
+                    await original.SkipAsync();
                 }
             }
         }
 
-        if (differentialWritten == false)
-        {
-            await WriteDifferentialListAsync(xml);
-        }
-
+        await WriteMissingListsAsync(xml, next, ListOrder.Length);
         await xml.WriteEndElementAsync();
         await xml.WriteEndDocumentAsync();
     }
 
-    private async Task WriteMissingFormatsAsync(XmlWriter xml, bool alreadyWritten)
+    /// <summary>The lists of a stylesheet that things are added to, in the order the schema has them.</summary>
+    private static readonly string[] ListOrder = ["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs"];
+
+    /// <summary>How many entries are added to a list, and what writes them.</summary>
+    private (int Count, Func<XmlWriter, Task> Write) Added(string list)
     {
-        if (alreadyWritten == true)
+        return list switch
         {
-            return;
+            "numFmts" => (customFormats.Count, WriteCustomFormatsAsync),
+            "fonts" => (fonts.Count, WriteFontsAsync),
+            "fills" => (fills.Count, WriteFillsAsync),
+            "borders" => (borders.Count, WriteBordersAsync),
+            "cellStyleXfs" => (styleFormats.Count, WriteStyleFormatsAsync),
+            "cellXfs" => (formats.Count, WriteCellFormatsAsync),
+            "cellStyles" => (namedStyles.Count, WriteNamedStylesAsync),
+            _ => (differentialFormats.Count, WriteDifferentialFormatsAsync),
+        };
+    }
+
+    /// <summary>Writes the lists the file does not have but something is added to, from one place in the order up to another. Returns where to go on.</summary>
+    private async Task<int> WriteMissingListsAsync(XmlWriter xml, int from, int to)
+    {
+        for (int index = from; index < to; index++)
+        {
+            (int count, Func<XmlWriter, Task> write) = Added(ListOrder[index]);
+
+            if (count > 0 && fileLists.Contains(ListOrder[index]) == false)
+            {
+                await xml.WriteStartElementAsync(null, ListOrder[index], null);
+                await xml.WriteAttributeStringAsync(null, "count", null, Text(count));
+                await write(xml);
+                await xml.WriteEndElementAsync();
+            }
         }
 
-        await xml.WriteStartElementAsync(null, "numFmts", null);
-        await xml.WriteAttributeStringAsync(null, "count", null, Text(customFormats.Count));
-        await WriteCustomFormatsAsync(xml);
-        await xml.WriteEndElementAsync();
+        return Math.Max(from, to);
     }
 
     /// <summary>Copies a list element with its children, appends new children and adds their number to its count.</summary>
-    private static async Task CopyListAsync(XmlReader original, XmlWriter xml, int added, Func<XmlWriter, Task> writeAdded)
+    private async Task CopyListAsync(XmlReader original, XmlWriter xml, int added, Func<XmlWriter, Task> writeAdded)
     {
         await xml.WriteStartElementAsync(original.Prefix, original.LocalName, original.NamespaceURI);
 
@@ -696,12 +744,66 @@ internal sealed class StyleRegistry
 
             while (XmlParts.IsEnd(original, depth) == false)
             {
+                if (original.NodeType == XmlNodeType.Element && original.LocalName == "xf")
+                {
+                    await CopyFormatAsync(original, xml);
+
+                    continue;
+                }
+
                 await xml.WriteNodeAsync(original, true);
             }
         }
 
         await original.ReadAsync();
         await writeAdded(xml);
+        await xml.WriteEndElementAsync();
+    }
+
+    /// <summary>
+    /// Copies an xf. An id that is not in the file (a damaged one) is read as 0, and is written so, or it would become
+    /// the id of what is added.
+    /// </summary>
+    private async Task CopyFormatAsync(XmlReader original, XmlWriter xml)
+    {
+        int depth = original.Depth;
+        bool empty = original.IsEmptyElement;
+        await xml.WriteStartElementAsync(original.Prefix, original.LocalName, original.NamespaceURI);
+
+        while (original.MoveToNextAttribute() == true)
+        {
+            int count = original.Name switch
+            {
+                "fontId" => fontBase,
+                "fillId" => fillBase,
+                "borderId" => borderBase,
+                "xfId" => styleFormatBase,
+                _ => int.MaxValue,
+            };
+
+            string value = original.Value;
+
+            if (count != int.MaxValue && (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int id) == false || id >= count))
+            {
+                value = "0";
+            }
+
+            await xml.WriteAttributeStringAsync(original.Prefix, original.LocalName, original.NamespaceURI, value);
+        }
+
+        original.MoveToElement();
+        await original.ReadAsync();
+
+        if (empty == false)
+        {
+            while (XmlParts.IsEnd(original, depth) == false)
+            {
+                await xml.WriteNodeAsync(original, true);
+            }
+
+            await original.ReadAsync();
+        }
+
         await xml.WriteEndElementAsync();
     }
 

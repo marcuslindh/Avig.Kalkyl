@@ -22,6 +22,12 @@ dotnet test Avig.Kalkyl.slnx
 # Fuzzning (tools/Avig.Kalkyl.Fuzz, se dess README)
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- all --smoke
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- formula-sweep --smoke --iter 110000
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-corrupt --undamaged   # riktiga filer utan skada, först
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-corrupt --smoke --iter 1000 --seed 1   # också xlsx-decay
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-variant --undamaged   # samma fil skriven på andra sätt
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-edit --smoke --iter 200 --seed 1   # också recalc, writers, xlsx-broken, xlsx-cost
+tools/Avig.Kalkyl.Fuzz/check-in-excel.ps1 -Count 300 -Seed 1       # det som sparats öppnas i Excel
+tools/Avig.Kalkyl.Fuzz/compare-with-excel.ps1 -Count 2000 -Seed 1  # slumpade formler räknas av båda
 
 # Teckenbredderna för AutoFitColumns (Windows): skriver src/Avig.Kalkyl/Internal/FontMetrics.g.cs
 dotnet run --project tools/Avig.Kalkyl.FontGen
@@ -100,7 +106,19 @@ vara verifierat genom sabotage (tabellen i README:n).
   `ActiveWorkbook`, som också ExcelCheck-fil 13 använder. En rensad fil ska öppnas i Excel utan
   reparation.
 - **Ett fel om en fil ska få en felkod.** Meddelanden om skadade filer börjar med `The file is damaged`, meddelanden om gränser innehåller `the limit set in KalkylLimits.`, och meddelanden om filer som inte är .xlsx börjar med `The file is not an .xlsx workbook`. Det är så `KalkylError.ErrorKind()` känner igen dem. Ett `InvalidDataException` som blir ett `Result` går via `KalkylError.Describe`. Fuzzern och `HostileFilesTests` kräver en felkod för varje fil som avvisas.
-- **Läs XML på lokalt namn**, inte namnrymd, så att Strict OOXML fungerar. Ingen DTD.
+- **Läs XML på lokalt namn**, inte namnrymd, så att Strict OOXML fungerar. Ingen DTD. Därför märker vår egen
+  läsare inte ett element som skrivits utan namnrymd, men Excel vägrar filen. Roten i en del som kopieras med
+  ändringar skrivs med `RootXml.WriteStartAsync`, som gör filens namnrymd till standard också när filen har
+  prefix (`x:worksheet`, som Open XML SDK skriver).
+- **Vad som räknas om.** `Changed` räknar det som beror på ändrade celler. En ändring som påverkar formler på annat
+  sätt (namn, blad, tabeller, struktur, dolda rader, ett spill som försvinner) sätter `Workbook.EverythingChanged`,
+  som gör nästa omräkning till `All`. En ny sådan ändring måste också göra det; `recalc` i fuzzern jämför de två.
+  Cirklar hittas med Tarjan i `Recalculator.FindCircles`: bara cellerna i cirkeln blir 0, och en referens som aldrig
+  följs (IF) är ingen cirkel.
+- **Tal som blir text** går via `Coerce.ToText(value, conversion)` och får kulturens decimaltecken, som i Excel.
+  Funktionerna från Analysis ToolPak (`FunctionCall.RangeRefusers`) nekar ett område men lyfter en matris.
+- **Bruten eller avbruten ström.** `XlsxWriter` minns att en skrivning inte blev klar (`Abandoned`): `DisposeAsync`
+  stänger då tyst, så att strömmens eget undantag når anroparen. En sparning som inte blev klar får inte ändra modellen.
 - **Det som skrivs ska klara Microsofts schemavalidator.** Testet
   `A_file_with_every_feature_passes_Microsofts_schema_validation` ska täcka varje ny funktion
   i skrivaren.

@@ -24,6 +24,8 @@
 
   <ItemGroup>
     <PackageReference Include="SharpFuzz" Version="2.3.0" />
+    <!-- The independent judge of what the package saves (SchemaJudge). -->
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
   </ItemGroup>
 
   <ItemGroup>

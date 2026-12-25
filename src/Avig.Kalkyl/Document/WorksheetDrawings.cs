@@ -149,7 +149,7 @@ public sealed partial class Worksheet
 
     private void EditFileDrawing(string name, CellRange? area)
     {
-        if (Source is not null)
+        if (Source is not null || CopiedSourcePath is not null)
         {
             Workbook.StructureChanges.Add((this, new FormulaMover.Change(Name, true, 0, 0) { DrawingEdit = (name, area) }));
         }
@@ -176,6 +176,12 @@ public sealed partial class Worksheet
         area = default;
 
         if (anchor.Name.LocalName == "absoluteAnchor" || TryGetMarker(anchor, "from", out (int Column, int Row, long ColumnOffset, long RowOffset) from) == false)
+        {
+            return false;
+        }
+
+        // An anchor off the sheet, in a damaged file, is over no cells.
+        if (from.Row >= CellAddress.MaxRows || from.Column >= CellAddress.MaxColumns)
         {
             return false;
         }
@@ -256,13 +262,13 @@ public sealed partial class Worksheet
         drawing = null;
         path = string.Empty;
 
-        if (Source is null || Workbook.Package is not byte[] package)
+        if ((Source?.Path ?? CopiedSourcePath) is not string sheetPath || Workbook.Package is not byte[] package)
         {
             return false;
         }
 
         using ZipArchive archive = new(new MemoryStream(package, false), ZipArchiveMode.Read);
-        string relsPath = Ooxml.RelationshipsPath(Source.Path);
+        string relsPath = Ooxml.RelationshipsPath(sheetPath);
 
         if (XmlParts.TryFindEntry(archive, relsPath, out ZipArchiveEntry? rels) == false)
         {
@@ -271,21 +277,32 @@ public sealed partial class Worksheet
 
         try
         {
-            string? target = null;
+            // By id, where the last of two with the same one counts, as when the workbook is saved.
+            OrderedDictionary<string, string?> targets = new(StringComparer.Ordinal);
 
             using (Stream stream = rels.Open())
             using (XmlReader xml = XmlParts.CreateReader(stream))
             {
-                while (xml.Read() == true && target is null)
+                while (xml.Read() == true)
                 {
-                    if (XmlParts.IsElement(xml, "Relationship") == true && xml.GetAttribute("Type")?.EndsWith("/drawing", StringComparison.Ordinal) == true && xml.GetAttribute("TargetMode") is not "External")
+                    // Without an Id it is not a relationship: saving and RemoveActiveContent do not see it either.
+                    if (XmlParts.IsElement(xml, "Relationship") == false || xml.GetAttribute("Id") is not string id || xml.GetAttribute("TargetMode") is "External" || xml.GetAttribute("Target") is not string found)
                     {
-                        target = xml.GetAttribute("Target");
+                        continue;
+                    }
+
+                    targets[id] = null;
+
+                    if (xml.GetAttribute("Type")?.EndsWith("/drawing", StringComparison.Ordinal) == true)
+                    {
+                        targets[id] = found;
                     }
                 }
             }
 
-            if (target is null || XmlParts.TryFindEntry(archive, Ooxml.ResolveTarget(Source.Path, target), out ZipArchiveEntry? entry) == false)
+            string? target = targets.Values.FirstOrDefault(value => value is not null);
+
+            if (target is null || XmlParts.TryFindEntry(archive, Ooxml.ResolveTarget(sheetPath, target), out ZipArchiveEntry? entry) == false)
             {
                 return false;
             }
@@ -294,7 +311,7 @@ public sealed partial class Worksheet
             using Stream part = entry.Open();
             using XmlReader reader = XmlParts.CreateReader(part);
             drawing = XElement.Load(reader);
-            StructureXml.MoveDrawing(drawing, Name, Workbook.CurrentStructureChanges());
+            MoveFileDrawing(drawing);
 
             return true;
         }

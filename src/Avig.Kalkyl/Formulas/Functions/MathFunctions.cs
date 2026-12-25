@@ -565,12 +565,41 @@ internal static class MathFunctions
         return Value.FromNumber(Math.Truncate(numerator / denominator));
     }
 
+    /// <summary>GCD, LCM and MULTINOMIAL came with the Analysis ToolPak: they do not skip text and booleans in a range, but give #VALUE!.</summary>
+    private static bool HasTextOrBoolean(FunctionCall call)
+    {
+        for (int index = 0; index < call.Count; index++)
+        {
+            if (call.IsRangeOrArray(index) == false)
+            {
+                if (call.IsMissing(index) == false && call.Scalar(index).Kind == ValueKind.Bool)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (call.NonBlankValues(index).Any(item => item.Kind is ValueKind.Text or ValueKind.Bool) == true)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>GCD and LCM of truncated numbers: #NUM! for negatives and values of 2^53 or more; LCM with a 0 is 0.</summary>
     private static Value Divisors(FunctionCall call, bool greatest)
     {
         if (call.TryCollectNumbers(0, false, out List<double> numbers, out Value error) == false)
         {
             return error;
+        }
+
+        if (HasTextOrBoolean(call) == true)
+        {
+            return Value.ValueError;
         }
 
         double result = 0;
@@ -716,7 +745,7 @@ internal static class MathFunctions
 
             if (number == 0)
             {
-                return Value.FromNumber(0);
+                return Value.Num;
             }
 
             return Value.FromNumber(Binomial(number + chosen - 1, chosen));
@@ -736,6 +765,11 @@ internal static class MathFunctions
         if (call.TryCollectNumbers(0, false, out List<double> numbers, out Value error) == false)
         {
             return error;
+        }
+
+        if (HasTextOrBoolean(call) == true)
+        {
+            return Value.ValueError;
         }
 
         double total = 0;

@@ -3,6 +3,9 @@ namespace Avig.Kalkyl.Formulas;
 /// <summary>An Excel table (a ListObject) as structured references see it: its range, header and totals rows, and column names.</summary>
 internal sealed record TableDefinition(string Name, Worksheet Sheet, CellRange Range, int HeaderRows, int TotalsRows, IReadOnlyList<string> Columns)
 {
+    /// <summary>What the heading cells of a table of the file said when its columns were last named after them; null for a table without headings and for one added here.</summary>
+    public IReadOnlyList<string>? HeadingCells { get; init; }
+
     public int FirstDataRow => Range.First.Row + HeaderRows;
 
     public int LastDataRow => Range.Last.Row - TotalsRows;
@@ -146,6 +149,113 @@ internal static class StructuredReferences
         if (changed == false)
         {
             return formula;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>
+    /// The formula with columns of a table renamed (<c>Sales[Amount]</c> to <c>Sales[Net]</c>), as Excel renames them in every
+    /// formula when a heading changes; the same string when it refers to none of them. Row and column are the formula's
+    /// cell, for references without the table's name, or -1.
+    /// </summary>
+    public static string RenameColumns(string formula, TableDefinition table, IReadOnlyDictionary<string, string> names, Worksheet sheet, int row, int column)
+    {
+        if (formula.Contains('[', StringComparison.Ordinal) == false || FormulaLexer.Tokenize(formula).IsSuccess(out List<Token>? tokens) == false)
+        {
+            return formula;
+        }
+
+        System.Text.StringBuilder result = new(formula);
+        bool changed = false;
+
+        for (int index = tokens.Count - 1; index >= 0; index--)
+        {
+            Token token = tokens[index];
+
+            if (token.Kind != TokenKind.StructuredReference || TryOwnReference(token.Text, table, sheet, row, column, out string inside) == false)
+            {
+                continue;
+            }
+
+            string renamed = RenameInside(inside, names);
+
+            if (string.Equals(renamed, inside, StringComparison.Ordinal) == false)
+            {
+                int start = token.Start + token.Text.IndexOf('[', StringComparison.Ordinal) + 1;
+                result.Remove(start, inside.Length).Insert(start, renamed);
+                changed = true;
+            }
+        }
+
+        if (changed == false)
+        {
+            return formula;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>The inside of the outer brackets with the columns renamed: a name alone, or each name in brackets of its own.</summary>
+    private static string RenameInside(string inside, IReadOnlyDictionary<string, string> names)
+    {
+        if (inside.Contains('[', StringComparison.Ordinal) == false || inside.Replace("'[", string.Empty, StringComparison.Ordinal).Contains('[', StringComparison.Ordinal) == false)
+        {
+            string at = string.Empty;
+
+            if (inside.StartsWith('@') == true)
+            {
+                at = "@";
+            }
+
+            if (names.TryGetValue(Unescape(inside[at.Length..]), out string? name) == true)
+            {
+                return at + Internal.TableRegistry.EscapeColumn(name);
+            }
+
+            return inside;
+        }
+
+        System.Text.StringBuilder result = new();
+        int index = 0;
+
+        while (index < inside.Length)
+        {
+            if (inside[index] != '[')
+            {
+                result.Append(inside[index]);
+                index++;
+
+                continue;
+            }
+
+            int end = index + 1;
+
+            while (end < inside.Length && inside[end] != ']')
+            {
+                if (inside[end] == '\'')
+                {
+                    end++;
+                }
+
+                end++;
+            }
+
+            string item = inside[(index + 1)..Math.Min(end, inside.Length)];
+
+            if (names.TryGetValue(Unescape(item), out string? name) == true)
+            {
+                item = Internal.TableRegistry.EscapeColumn(name);
+            }
+
+            result.Append('[').Append(item);
+
+            if (end < inside.Length)
+            {
+                result.Append(']');
+            }
+
+            index = end + 1;
         }
 
         return result.ToString();

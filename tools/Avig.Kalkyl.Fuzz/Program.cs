@@ -18,6 +18,14 @@ internal static class Program
     private static readonly FuzzTarget[] Targets =
     [
         PackageTarget.Create(),
+        CorruptTarget.Create(),
+        DecayTarget.Create(),
+        VariantTarget.Create(),
+        RecalculateTarget.Create(),
+        WritersTarget.Create(),
+        BrokenTarget.Create(),
+        CostTarget.Create(),
+        EditTarget.Create(),
         ZipTarget.Create(),
         EncryptedTarget.Create(),
         AttributeSweepTarget.Create(),
@@ -79,6 +87,71 @@ internal static class Program
         if (TryGetOption(args, "--write-corpus", out string? countText) == true)
         {
             return WriteCorpus(selected, int.Parse(countText, CultureInfo.InvariantCulture), seed);
+        }
+
+        if (TryGetOption(args, "--excel-formulas", out string? written) == true)
+        {
+            int formulas = 2_000;
+
+            if (TryGetOption(args, "--iter", out string? formulaText) == true)
+            {
+                formulas = int.Parse(formulaText, CultureInfo.InvariantCulture);
+            }
+
+            return await ExcelFormulas.WriteAsync(written, formulas, seed);
+        }
+
+        if (TryGetOption(args, "--excel-files", out string? excelFiles) == true)
+        {
+            int files = 300;
+
+            if (TryGetOption(args, "--iter", out string? filesText) == true)
+            {
+                files = int.Parse(filesText, CultureInfo.InvariantCulture);
+            }
+
+            return await ExcelFiles.WriteAsync(Path.GetFullPath(excelFiles), files, seed);
+        }
+
+        if (TryGetOption(args, "--excel-compare", out string? compared) == true)
+        {
+            return await ExcelFormulas.CompareAsync(compared);
+        }
+
+        if (TryGetOption(args, "--judge", out string? judged) == true)
+        {
+            return SchemaJudge.Print(judged);
+        }
+
+        if (TryGetOption(args, "--shrink", out string? shrink) == true)
+        {
+            byte[] recipe = await File.ReadAllBytesAsync(shrink);
+            byte[] shrunk = selected[0].Name switch
+            {
+                "recalc" => await StepShrinker.ShrinkAsync(selected[0].RunAsync, recipe, 0, RecalculateTarget.StepLength),
+                _ => await EditTarget.ShrinkAsync(recipe),
+            };
+
+            await File.WriteAllBytesAsync(shrink + ".min", shrunk);
+
+            return 0;
+        }
+
+        if (HasFlag(args, "--undamaged") == true)
+        {
+            if (selected[0].Name == "xlsx-variant")
+            {
+                return await VariantTarget.CheckEachAsync();
+            }
+
+            return await CorruptTarget.CheckUndamagedAsync();
+        }
+
+        if (TryGetOption(args, "--report", out string? fileCount) == true)
+        {
+            await DecayTarget.ReportAsync(int.Parse(fileCount, CultureInfo.InvariantCulture), seed);
+
+            return 0;
         }
 
         if (HasFlag(args, "--smoke") == true)
@@ -187,6 +260,11 @@ internal static class Program
                 }
             }
 
+            if (target.Name == "xlsx-cost")
+            {
+                CostTarget.Report();
+            }
+
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             string status = "OK  ";
 
@@ -268,7 +346,7 @@ internal static class Program
     }
 
     /// <summary>The folder with the project file, so that findings and corpus land next to the code however the harness was started.</summary>
-    private static string ProjectDirectory()
+    internal static string ProjectDirectory()
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
 
@@ -320,6 +398,13 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("Usage: Avig.Kalkyl.Fuzz <target|all> [--smoke [--iter N] [--seed S] [--trace]] [--repro FILE [--dump DIR]] [--write-corpus N]");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-corrupt --undamaged        every real workbook without damage: run this first");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-variant --undamaged        every real workbook with each rewrite alone");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-decay --report FILES [--seed S]");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-edit|recalc --shrink FILE  writes FILE.min with only the steps the finding needs");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz all --excel-formulas DIR [--iter N] [--seed S]   used by compare-with-excel.ps1");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz all --excel-compare DIR");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz all --excel-files DIR [--iter N] [--seed S]      used by check-in-excel.ps1");
         Console.WriteLine();
         Console.WriteLine("Without --smoke the target runs under libFuzzer; start it with fuzz.ps1.");
         Console.WriteLine();

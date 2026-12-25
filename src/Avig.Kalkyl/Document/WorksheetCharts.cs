@@ -141,7 +141,7 @@ public sealed partial class Worksheet
             return Result.NotFound(NoChart(name));
         }
 
-        ChartEdit edit = make(part);
+        ChartEdit edit = make(ChartKey + part);
         string problem = ChartParts.Check(chart, edit, name);
 
         if (problem.Length > 0)
@@ -215,12 +215,7 @@ public sealed partial class Worksheet
             return false;
         }
 
-        foreach (XElement formula in chart.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false).ToList())
-        {
-            formula.Value = Workbook.ApplySheetNameChanges(formula.Value);
-        }
-
-        StructureXml.MoveChart(chart, Workbook.CurrentStructureChanges(), part);
+        MoveFileChart(chart, part);
 
         return true;
     }

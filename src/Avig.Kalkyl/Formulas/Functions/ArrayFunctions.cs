@@ -769,7 +769,7 @@ internal static class ArrayFunctions
 
         List<Value> items = [.. vector.All()];
         int lines = (int)((items.Count + count - 1) / count);
-        int width = (int)Math.Min(count, int.MaxValue);
+        int width = (int)Math.Min(count, Math.Max(1, items.Count));
         ValueArray result = new(lines, width);
 
         if (rows == false)

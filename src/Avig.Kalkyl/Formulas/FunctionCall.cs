@@ -11,6 +11,20 @@ namespace Avig.Kalkyl.Formulas;
 /// </summary>
 internal sealed class FunctionCall
 {
+    /// <summary>
+    /// The functions that came with Excel's old Analysis ToolPak. Where they want one value they take an array and are
+    /// lifted over it, but give #VALUE! for a range of more than one cell (EDATE(A1:A3,1), but EDATE(+A1:A3,1) works).
+    /// Excel was asked for every function and argument.
+    /// </summary>
+    private static readonly HashSet<string> RangeRefusers = new(StringComparer.Ordinal)
+    {
+        "BIN2DEC", "BIN2HEX", "BIN2OCT", "CUMIPMT", "CUMPRINC", "DEC2BIN", "DEC2HEX", "DEC2OCT", "DELTA", "DOLLARDE", "DOLLARFR",
+        "EDATE", "EFFECT", "EOMONTH", "ERF", "ERF.PRECISE", "ERFC", "ERFC.PRECISE", "FACTDOUBLE", "FVSCHEDULE", "GESTEP",
+        "HEX2BIN", "HEX2DEC", "HEX2OCT", "ISEVEN", "ISODD", "MROUND", "NETWORKDAYS", "NETWORKDAYS.INTL", "NOMINAL", "OCT2BIN",
+        "OCT2DEC", "OCT2HEX", "QUOTIENT", "RANDBETWEEN", "SERIESSUM", "SQRTPI", "WEEKNUM", "WORKDAY", "WORKDAY.INTL", "XIRR",
+        "XNPV", "YEARFRAC",
+    };
+
     private readonly IReadOnlyList<Node> arguments;
     private readonly Value?[] evaluated;
 
@@ -162,6 +176,11 @@ internal sealed class FunctionCall
         // Excel 365 calls the function once for each item instead of intersecting.
         if (Evaluator.Lifting == true && Evaluator.IsWide(raw) == true)
         {
+            if (raw.Kind == ValueKind.Reference && RangeRefusers.Contains(Function) == true)
+            {
+                return Value.ValueError;
+            }
+
             lifted ??= [];
 
             if (lifted.Contains(index) == false)
@@ -174,12 +193,47 @@ internal sealed class FunctionCall
     }
 
     /// <summary>
-    /// The argument as a single value without lifting: a range gives the cell in the formula's row
-    /// or column, an array its first item. For N and T, which Excel does not lift.
+    /// The argument as a single value without lifting: a range gives its first cell, and in an older formula the cell in
+    /// the formula's row or column. For N and T, which Excel lifts over an array but not over a range.
     /// </summary>
     public Value First(int index)
     {
-        return Evaluator.Dereference(Raw(index), Context);
+        Value raw = Raw(index);
+
+        if (raw.Kind == ValueKind.Array)
+        {
+            return Scalar(index);
+        }
+
+        if (raw.Kind == ValueKind.Reference && Evaluator.Lifting == true)
+        {
+            RangeReference range = raw.Reference!;
+            raw = Value.FromReference(range with { LastRow = range.FirstRow, LastColumn = range.FirstColumn });
+        }
+
+        return Evaluator.Dereference(raw, Context);
+    }
+
+    /// <summary>A question about a cell itself: for a range the answer for every cell in a formula that lifts, otherwise for the first.</summary>
+    public Value ForCells(RangeReference range, Func<int, int, Value> answer)
+    {
+        if (Evaluator.Lifting == false || range.IsSingleCell == true)
+        {
+            return answer(range.FirstRow, range.FirstColumn);
+        }
+
+        // Whole columns stop at the last used row, as everywhere.
+        ValueArray cells = Evaluator.ToValueArray(Value.FromReference(range));
+
+        for (int row = 0; row < cells.Rows; row++)
+        {
+            for (int column = 0; column < cells.Columns; column++)
+            {
+                cells[row, column] = answer(range.FirstRow + row, range.FirstColumn + column);
+            }
+        }
+
+        return Value.FromArray(cells);
     }
 
     /// <summary>The argument as a number. Text that looks like a number, a date or a time is converted; other text gives #VALUE!.</summary>
@@ -243,7 +297,7 @@ internal sealed class FunctionCall
     /// <summary>The argument as text: numbers as General format shows them, TRUE/FALSE, blank as "".</summary>
     public bool TryText(int index, out string text, out Value error)
     {
-        Value converted = Coerce.ToText(Scalar(index));
+        Value converted = Coerce.ToText(Scalar(index), Conversion);
         text = string.Empty;
         error = Value.Blank;
 
@@ -438,6 +492,12 @@ internal sealed class FunctionCall
 
             if (IsRangeOrArray(index) == true)
             {
+                // MAXA, STDEVA and the others count what a range holds, but in an array only the numbers: AVERAGEA alone
+                // counts its texts, as 0. So Excel does it.
+                bool array = Raw(index).Kind == ValueKind.Array && Evaluator.IsThreeD(arguments[index]) == false;
+                bool includeBooleans = includeTextAndBooleans == true && array == false;
+                bool includeText = includeTextAndBooleans == true && (array == false || Function == "AVERAGEA");
+
                 foreach (Value item in NonBlankValues(index))
                 {
                     switch (item.Kind)
@@ -452,12 +512,12 @@ internal sealed class FunctionCall
 
                             return false;
 
-                        case ValueKind.Bool when includeTextAndBooleans == true:
+                        case ValueKind.Bool when includeBooleans == true:
                             numbers.Add(item.Number);
 
                             break;
 
-                        case ValueKind.Text when includeTextAndBooleans == true:
+                        case ValueKind.Text when includeText == true:
                             numbers.Add(0);
 
                             break;

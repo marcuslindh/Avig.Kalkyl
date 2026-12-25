@@ -59,6 +59,12 @@ public sealed class SheetWriter
 
     internal bool HasFormulas { get; private set; }
 
+    /// <summary>Whether a formula works on arrays, and is written as a dynamic array formula.</summary>
+    internal bool HasArrayFormulas { get; private set; }
+
+    /// <summary>Tells which formulas work on arrays; shared by the sheets.</summary>
+    internal Formulas.ArrayFormulaCheck? ArrayFormulas { get; init; }
+
     /// <summary>The bottom-right corner of the autofilter, which always starts at A1. Set when the sheet is finished.</summary>
     internal CellAddress? AutoFilterEnd { get; private set; }
 
@@ -633,13 +639,21 @@ public sealed class SheetWriter
                 continue;
             }
 
-            if (cell.Formula is not null)
+            FormulaOptions formulaOptions = default;
+
+            if (cell.Formula is string formula)
             {
                 HasFormulas = true;
+
+                if (cell.Dynamic == true && ArrayFormulas?.WorksOnArrays(formula, RowCount, column) == true)
+                {
+                    HasArrayFormulas = true;
+                    formulaOptions = new FormulaOptions(null, CellAddress.ColumnName(column) + rowNumber, DynamicArrayMetadata.WrittenIndex);
+                }
             }
 
             int styleIndex = styles.GetIndex(cell.Style, CellXml.DefaultFormat(cell.Value));
-            await CellXml.WriteCellAsync(xml, cell, CellAddress.ColumnName(column) + rowNumber, styleIndex, false, default, styles.BaseFont, strings, pictures);
+            await CellXml.WriteCellAsync(xml, cell, CellAddress.ColumnName(column) + rowNumber, styleIndex, false, formulaOptions, styles.BaseFont, strings, pictures);
 
             if (column > lastColumn)
             {

@@ -79,6 +79,16 @@ public sealed partial class Worksheet
 
         int firstData = list.First.Row + 1;
         int lastData = list.Last.Row;
+
+        // Each row gets into two groups, its own and the grand total's.
+        for (int row = firstData; row <= lastData; row++)
+        {
+            if (GetRowOutlineLevel(row) > 5)
+            {
+                return Result<int>.Invalid($"Row {row + 1} (row {row}) is in {GetRowOutlineLevel(row)} groups already, and subtotals add two; Excel has at most 7.");
+            }
+        }
+
         List<(int Start, int End, string Label)> groups = [];
         Dictionary<(string Format, double Number), string> formatted = [];
 

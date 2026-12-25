@@ -177,8 +177,10 @@ public sealed partial class Worksheet
             Workbook.EditedTables.Remove(table.Name);
         }
 
+        CopiedTables.RemoveAll(copied => string.Equals(copied.Name, table.Name, StringComparison.OrdinalIgnoreCase) == true);
         loaded.TableDefinitions.Remove(table.Name);
         loaded.Tables.Remove(table.Name);
+        Workbook.EverythingChanged = true;
         Workbook.MarkChanged();
 
         return Result.Success();
@@ -186,6 +188,12 @@ public sealed partial class Worksheet
 
     /// <summary>The formulas of this sheet with the structured references to a table taken away written as cells.</summary>
     private void ConvertTableReferences(TableDefinition table)
+    {
+        ChangeFormulas((formula, row, column) => StructuredReferences.ToRanges(formula, table, this, row, column));
+    }
+
+    /// <summary>Writes the sheet's formulas anew where <paramref name="change"/>, given a formula and its cell, answers with another string.</summary>
+    internal void ChangeFormulas(Func<string, int, int, string> change)
     {
         bool anyChanged = false;
 
@@ -198,7 +206,7 @@ public sealed partial class Worksheet
                     continue;
                 }
 
-                string converted = StructuredReferences.ToRanges(formula, table, this, row, column);
+                string converted = change(formula, row, column);
 
                 if (ReferenceEquals(converted, formula) == false)
                 {
@@ -260,6 +268,9 @@ public sealed partial class Worksheet
             return Result.Invalid($"The table '{table.Name}' is filled by a query or an XML map, and only Excel can change its size.");
         }
 
+        // The columns' names as they are now, before some of them change place.
+        Workbook.TableList.Refresh();
+        table = loaded.TableDefinitions[table.Name];
         CellRange old = table.Range;
 
         if (table.HeaderRows == 1 && range.First.Row != old.First.Row)
@@ -338,12 +349,15 @@ public sealed partial class Worksheet
         }
         else
         {
-            loaded.TableDefinitions[table.Name] = table with { Range = range, Columns = columns };
+            loaded.TableDefinitions[table.Name] = table with { Range = range, Columns = columns, HeadingCells = null };
+
+            Workbook.TableList.RememberHeadings(table.Name);
 
             loaded.Tables[table.Name] = (Name, range);
             Workbook.EditedTables.Add(table.Name);
         }
 
+        Workbook.EverythingChanged = true;
         Workbook.MarkChanged();
 
         return Result.Success();

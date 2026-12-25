@@ -66,6 +66,19 @@ internal static partial class StructureXml
         }
 
         List<XElement> gone = [];
+        AlignReplies(element);
+
+        if (element.Name.LocalName == "autoFilter")
+        {
+            MoveFilterColumns(element, sheet, changes);
+        }
+
+        HashSet<XElement> ruleFormulas = [];
+
+        foreach (XElement rule in element.DescendantsAndSelf().Where(item => item.Name.LocalName is "conditionalFormatting" or "dataValidation"))
+        {
+            MoveRuleFormulas(rule, sheet, changes, ruleFormulas);
+        }
 
         foreach (XElement item in element.DescendantsAndSelf().ToList())
         {
@@ -103,7 +116,7 @@ internal static partial class StructureXml
                     item.Value = moved;
                 }
             }
-            else if (local is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false)
+            else if (local is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false && ruleFormulas.Contains(item) == false)
             {
                 item.Value = MoveFormula(item.Value, sheet, changes);
             }
@@ -120,6 +133,142 @@ internal static partial class StructureXml
         }
 
         return RemoveEmptyLists(element);
+    }
+
+    /// <summary>
+    /// Moves the formulas of a rule, which are written for the first of its cells. When that one is deleted or cleared
+    /// the formulas are first written for the one that is then the first, as Excel does: otherwise what they say about
+    /// the rule's own cell would be a reference to a deleted one.
+    /// </summary>
+    private static void MoveRuleFormulas(XElement rule, string sheet, IReadOnlyList<FormulaMover.Change> changes, HashSet<XElement> done)
+    {
+        List<XElement> formulas = [.. rule.Descendants().Where(item => item.Name.LocalName is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false)];
+        List<CellRange> pieces = [];
+
+        foreach (string part in (RuleEdit.RangesOf(rule) ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (CellRange.TryParse(part.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange range) == true)
+            {
+                pieces.Add(range);
+            }
+        }
+
+        if (formulas.Count == 0 || pieces.Count == 0)
+        {
+            return;
+        }
+
+        FormulaMover.ClearKind kind = KindOf(rule.Name.LocalName);
+
+        foreach (FormulaMover.Change change in changes)
+        {
+            CellAddress first = pieces[0].First;
+            CellAddress origin = first;
+
+            if (string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                List<CellRange> next = [];
+
+                foreach (CellRange piece in pieces)
+                {
+                    int before = next.Count;
+                    CellAddress left = FormulaMover.FirstLeft(piece, change);
+
+                    if (change.Cleared is (CellRange cleared, FormulaMover.ClearKind clearedKind) && clearedKind == kind && kind != FormulaMover.ClearKind.None)
+                    {
+                        next.AddRange(FormulaMover.Subtract(piece, cleared));
+                        left = next.Skip(before).Select(range => range.First).FirstOrDefault();
+                    }
+                    else if (FormulaMover.TryMoveRange(piece, change, out CellRange moved) == true)
+                    {
+                        next.Add(moved);
+                    }
+
+                    if (before == 0 && next.Count > 0)
+                    {
+                        origin = left;
+                    }
+                }
+
+                // Nothing is left of the rule: it goes, and its formulas with it.
+                if (next.Count == 0)
+                {
+                    return;
+                }
+
+                pieces = next;
+            }
+
+            foreach (XElement formula in formulas)
+            {
+                formula.Value = FormulaMover.Move(FormulaMover.Rewritten(formula.Value, first, origin), sheet, change);
+            }
+        }
+
+        done.UnionWith(formulas);
+    }
+
+    /// <summary>The columns of a filter are numbered from its first one: one put in before them gives them another number, and one taken away has no criteria.</summary>
+    private static void MoveFilterColumns(XElement filter, string sheet, IReadOnlyList<FormulaMover.Change> changes)
+    {
+        if (CellRange.TryParse((string?)filter.Attribute("ref"), out CellRange range) == false)
+        {
+            return;
+        }
+
+        foreach (XElement column in filter.Elements().Where(child => child.Name.LocalName == "filterColumn").ToList())
+        {
+            int first = range.First.Column;
+            int last = range.Last.Column;
+            int index = first + Reading.XmlParts.Number(column.Attribute("colId"), 0);
+            bool kept = true;
+
+            foreach (FormulaMover.Change change in changes.Where(change => change.Rows == false && change.Count != 0 && string.Equals(change.Sheet, sheet, StringComparison.OrdinalIgnoreCase) == true))
+            {
+                CellRange columns = new(new CellAddress(0, first), new CellAddress(0, last));
+
+                if (FormulaMover.TryMoveIndex(index, change, out int moved) == false || FormulaMover.TryMoveRange(columns, change, out CellRange now) == false)
+                {
+                    kept = false;
+
+                    break;
+                }
+
+                index = moved;
+                first = now.First.Column;
+                last = now.Last.Column;
+            }
+
+            if (kept == true)
+            {
+                column.SetAttributeValue("colId", SheetXml.Text(index - first));
+            }
+            else
+            {
+                column.Remove();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Puts each reply on the cell of its comment. In a damaged file it can be on another one, and would stay as a thread of
+    /// its own when the comment is deleted with its cell.
+    /// </summary>
+    private static void AlignReplies(XElement element)
+    {
+        Dictionary<string, string> cells = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (XElement comment in element.Elements().Where(item => item.Name.LocalName == "threadedComment" && item.Attribute("ref") is not null))
+        {
+            if ((string?)comment.Attribute("parentId") is string parent && cells.TryGetValue(parent, out string? cell) == true)
+            {
+                comment.SetAttributeValue("ref", cell);
+            }
+            else if ((string?)comment.Attribute("id") is string id)
+            {
+                cells[id] = comment.Attribute("ref")!.Value;
+            }
+        }
     }
 
     /// <summary>Whether a change is an edit of one of the sheet's rules or sparkline groups, made in turn with the moves.</summary>
@@ -270,9 +419,10 @@ internal static partial class StructureXml
             Match column = ColumnPattern().Match(shape);
             (int Rows, int Columns)? shift = null;
 
-            if (row.Success == true && column.Success == true)
+            if (int.TryParse(row.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int rowIndex) == true && rowIndex < CellAddress.MaxRows
+                && int.TryParse(column.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int columnIndex) == true && columnIndex < CellAddress.MaxColumns)
             {
-                CellAddress cell = new(int.Parse(row.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(column.Groups[1].Value, CultureInfo.InvariantCulture));
+                CellAddress cell = new(rowIndex, columnIndex);
 
                 if (TryMoveCell(cell, sheet, changes, out CellAddress moved) == false)
                 {
@@ -458,7 +608,28 @@ internal static partial class StructureXml
 
                 // A one-cell anchor and editAs="oneCell" keep their size: only the start moves.
                 bool keepsSize = to is null || (string?)anchor.Attribute("editAs") == "oneCell";
+                // One that ends exactly where a row or column begins does not reach into it: cells put in there do not stretch it.
+                bool atEdge = endOffset == 0 && end > start;
+
+                if (atEdge == true)
+                {
+                    end--;
+                    endOffset = long.MaxValue;
+                }
+
                 (int newStart, long newStartOffset, int newEnd, long newEndOffset) = MoveSpan(start, startOffset, end, endOffset, sheet, changes, rows);
+
+                if (atEdge == true)
+                {
+                    end++;
+                    endOffset = 0;
+
+                    if (newEndOffset == long.MaxValue)
+                    {
+                        newEnd++;
+                        newEndOffset = 0;
+                    }
+                }
 
                 if (keepsSize == true)
                 {
@@ -626,7 +797,13 @@ internal static partial class StructureXml
         // An x14 group of sparklines with none left, and an extension with nothing in it, go too.
         foreach (XElement group in element.DescendantsAndSelf().Where(item => item.Name.LocalName == "sparklineGroup" && Child(item, "sparklines") is null).ToList())
         {
+            XElement? groups = group.Parent;
             group.Remove();
+
+            if (groups?.HasElements == false)
+            {
+                groups.Remove();
+            }
         }
 
         foreach (XElement extension in element.DescendantsAndSelf().Where(item => item.Name.LocalName == "ext" && item.HasElements == false).ToList())

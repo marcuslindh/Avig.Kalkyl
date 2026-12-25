@@ -94,7 +94,7 @@ internal static class FileCellPictures
         List<XElement> cellBlocks = [.. Child(metadata, "cellMetadata")?.Elements().Where(element => element.Name.LocalName == "bk") ?? []];
         bool onlyPictures = typeNames.All(name => name is "XLDAPR" or "XLRICHVALUE") == true
             && cellBlocks.Count <= 1
-            && cellBlocks.All(block => block.Descendants().Where(element => element.Name.LocalName == "rc").All(rc => (int?)rc.Attribute("t") == dynamicType && (int?)rc.Attribute("v") == 0) == true) == true;
+            && cellBlocks.All(block => block.Descendants().Where(element => element.Name.LocalName == "rc").All(rc => XmlParts.Number(rc.Attribute("t"), int.MinValue) == dynamicType && XmlParts.Number(rc.Attribute("v"), int.MinValue) == 0) == true) == true;
         Dictionary<int, Picture> pictures = [];
 
         if (richType == 0 || valuesPath is null || structuresPath is null)
@@ -143,9 +143,11 @@ internal static class FileCellPictures
 
         for (int vm = 1; vm <= valueBlocks.Count; vm++)
         {
-            XElement? record = valueBlocks[vm - 1].Elements().FirstOrDefault(element => element.Name.LocalName == "rc" && (int?)element.Attribute("t") == richType);
+            XElement? record = valueBlocks[vm - 1].Elements().FirstOrDefault(element => element.Name.LocalName == "rc" && XmlParts.Number(element.Attribute("t"), int.MinValue) == richType);
 
-            if (record is null || (int?)record.Attribute("v") is not int future || future < 0 || future >= futureValues.Count)
+            int future = XmlParts.Number(record?.Attribute("v"), -1);
+
+            if (future < 0 || future >= futureValues.Count)
             {
                 continue;
             }
@@ -167,7 +169,9 @@ internal static class FileCellPictures
     {
         picture = null;
 
-        if ((int?)value.Attribute("s") is not int structure || structure < 0 || structure >= keys.Count || structureTypes[structure] != "_localImage")
+        int structure = XmlParts.Number(value.Attribute("s"), -1);
+
+        if (structure < 0 || structure >= keys.Count || structureTypes[structure] != "_localImage")
         {
             return false;
         }

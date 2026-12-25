@@ -96,18 +96,18 @@ internal static class PivotReader
                 {
                     await TryReadPivotTableAsync(archive, path, relationshipId, sheet, caches, loaded, cancellationToken);
                 }
-                else if (Ooxml.IsRelationship(type, "table") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? table) == true)
+                else if (Ooxml.IsRelationship(type, "table") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? table) == true && table.Name.LocalName == "table")
                 {
                     AddTable(loaded, table, sheet, relationshipId, path);
                 }
-                else if (Ooxml.IsRelationship(type, "comments") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? comments) == true)
+                else if (sheet.CommentsPath is null && Ooxml.IsRelationship(type, "comments") == true && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? comments) == true && comments.Name.LocalName == "comments")
                 {
                     sheet.CommentsPath = path;
 
                     // A thread's note for older Excel (author tc={id}) is the thread, which is read from its own part.
                     sheet.LoadedNotes.AddRange(NotesXml.Read(comments).Where(note => note.Author.StartsWith(ThreadedCommentsXml.PlaceholderPrefix, StringComparison.Ordinal) == false));
                 }
-                else if (type == ThreadedCommentsXml.ThreadedRelationship && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? threads) == true)
+                else if (sheet.ThreadedCommentsPath is null && type == ThreadedCommentsXml.ThreadedRelationship && (await ReadRootAsync(archive, path, cancellationToken)).IsSuccess(out XElement? threads) == true && threads.Name.LocalName == "ThreadedComments")
                 {
                     sheet.ThreadedCommentsPath = path;
                     sheet.LoadedComments.AddRange(ThreadedCommentsXml.Read(threads, loaded.Persons));
@@ -174,6 +174,11 @@ internal static class PivotReader
         if ((await ReadRootAsync(archive, path, cancellationToken)).IsFailure(out string? error, out ResultStatus status, out XElement? root) == true)
         {
             return Result<CacheDefinition>.Failure(error, status);
+        }
+
+        if (root.Name.LocalName != "pivotCacheDefinition")
+        {
+            return Result<CacheDefinition>.Invalid($"The part '{path}' is not a pivot cache.");
         }
 
         string source = "external";
@@ -371,7 +376,7 @@ internal static class PivotReader
             totalsRows = Math.Clamp(totals, 0, 1);
         }
 
-        List<string> columns = [.. table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn").Select(column => (string?)column.Attribute("name") ?? string.Empty)];
+        List<string> columns = [.. table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn").Select(column => CellText.Decode((string?)column.Attribute("name") ?? string.Empty))];
 
         foreach (string attribute in new[] { "displayName", "name" })
         {

@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Avig.Kalkyl.Internal;
+using Avig.Kalkyl.Reading;
 
 namespace Avig.Kalkyl;
 
@@ -38,7 +39,7 @@ public sealed partial class Workbook
 
         foreach (XElement data in Children(Child(root, "dataFields"), "dataField"))
         {
-            int field = (int?)data.Attribute("fld") ?? -1;
+            int field = XmlParts.Number(data.Attribute("fld"), -1);
             string subtotal = (string?)data.Attribute("subtotal") ?? "sum";
 
             if (field < 0 || field >= file.FieldNames.Count || Enum.TryParse(subtotal, true, out PivotAggregation aggregation) == false)
@@ -182,7 +183,7 @@ public sealed partial class Workbook
 
         foreach (XElement item in Children(list, element))
         {
-            int field = (int?)item.Attribute(attribute) ?? -1;
+            int field = XmlParts.Number(item.Attribute(attribute), -1);
 
             if (field >= 0 && field < file.FieldNames.Count)
             {

@@ -51,7 +51,7 @@ internal static class EngineeringFunctions
 
     /// <summary>
     /// The base conversions. Negative numbers are 10-digit two's complement (DEC2BIN(-1) is
-    /// 1111111111) and ignore places; out of the target's range, invalid digits, more than 10
+    /// 1111111111) and ignore places, which must still be 1 to 10; out of the target's range, invalid digits, more than 10
     /// digits or too few places give #NUM!. Numbers and text are both accepted.
     /// </summary>
     private static Value Convert(FunctionCall call, Radix source, Radix target)
@@ -90,14 +90,16 @@ internal static class EngineeringFunctions
             return Value.Num;
         }
 
+        string digits;
+
         if (number < 0)
         {
-            long complement = number + (long)Math.Pow((int)target, 10);
-
-            return Value.FromText(Digits(complement, target));
+            digits = Digits(number + (long)Math.Pow((int)target, 10), target);
         }
-
-        string digits = Digits(number, target);
+        else
+        {
+            digits = Digits(number, target);
+        }
 
         if (call.IsMissing(1) == true)
         {
@@ -111,7 +113,7 @@ internal static class EngineeringFunctions
 
         double places = Math.Truncate(placesNumber);
 
-        if (places < digits.Length || places > 10)
+        if (places < 1 || places > 10 || (number >= 0 && places < digits.Length))
         {
             return Value.Num;
         }

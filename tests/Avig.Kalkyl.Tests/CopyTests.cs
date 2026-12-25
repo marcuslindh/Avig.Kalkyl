@@ -231,7 +231,8 @@ public class CopyTests
         Assert.Equal(ResultStatus.Invalid, book.CopySheet(pivots, "P2").Status);
         Assert.Equal(ResultStatus.Conflict, book.CopySheet(data, "pivots").Status);
         Assert.True(opened.Sheets[2].AddShape(new Shape(ShapeKind.Ellipse), "F2:G4").IsSuccess(out _, out _));
-        Assert.Equal(ResultStatus.Invalid, opened.CopySheet(opened.Sheets[2], "Pictures 2").Status);
+        Assert.True(opened.CopySheet(opened.Sheets[2], "Pictures 2").IsSuccess(out Worksheet? both));
+        Assert.Equal(2, both.Drawings.Count);
         Assert.True(book.CopySheet(pictures, "Pictures 2").IsSuccess(out _));
         Assert.Throws<ArgumentException>(() => opened.CopySheet(data, "X"));
         Assert.Equal(4, book.Sheets.Count);

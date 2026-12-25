@@ -199,10 +199,145 @@ internal sealed class TableRegistry
         {
             if (table.Definition.HeaderRow == true)
             {
+                List<string> before = table.Columns;
                 table.Columns = Headings(table.Sheet, table.Range.First.Row, table.Range.First.Column, table.Range.Last.Column - table.Range.First.Column + 1, true);
                 WriteHeadings(table);
                 Register(table);
+                RenameInFormulas(book.Pivots.Loaded.TableDefinitions[table.Definition.Name], before, table.Columns);
             }
+        }
+
+        RefreshFileTables();
+    }
+
+    /// <summary>Remembers what the heading cells of the file's tables say, so that <see cref="Refresh"/> sees which are changed.</summary>
+    public void RememberHeadings()
+    {
+        LoadedPivots loaded = book.Pivots.Loaded;
+
+        foreach (TableDefinition table in loaded.TableDefinitions.Values.Where(table => table.HeaderRows == 1).ToList())
+        {
+            loaded.TableDefinitions[table.Name] = table with { HeadingCells = HeadingCells(table) };
+        }
+    }
+
+    /// <summary>As <see cref="RememberHeadings()"/>, for one table.</summary>
+    public void RememberHeadings(string name)
+    {
+        if (book.Pivots.Loaded.TableDefinitions.TryGetValue(name, out TableDefinition? table) == true && table.HeaderRows == 1)
+        {
+            book.Pivots.Loaded.TableDefinitions[name] = table with { HeadingCells = HeadingCells(table) };
+        }
+    }
+
+    /// <summary>
+    /// The columns of the file's tables whose heading cell was changed get the new name, in the table part and
+    /// in the formulas, as in Excel: a file where the two differ is one Excel repairs.
+    /// </summary>
+    private void RefreshFileTables()
+    {
+        LoadedPivots loaded = book.Pivots.Loaded;
+
+        foreach (TableDefinition table in loaded.TableDefinitions.Values.Where(table => table.HeadingCells is not null).ToList())
+        {
+            List<string> cells = HeadingCells(table);
+
+            if (cells.SequenceEqual(table.HeadingCells!, StringComparer.Ordinal) == true)
+            {
+                continue;
+            }
+
+            List<string> columns = [.. table.Columns];
+            HashSet<string> taken = new(StringComparer.OrdinalIgnoreCase);
+            List<int> changed = [];
+
+            for (int index = 0; index < columns.Count && index < cells.Count; index++)
+            {
+                if (index < table.HeadingCells!.Count && string.Equals(cells[index], table.HeadingCells[index], StringComparison.Ordinal) == true)
+                {
+                    taken.Add(columns[index]);
+                }
+                else
+                {
+                    changed.Add(index);
+                }
+            }
+
+            foreach (int index in changed)
+            {
+                string text = cells[index].Trim();
+
+                if (text.Length == 0)
+                {
+                    text = "Column" + SheetXml.Text(index + 1);
+                }
+
+                string unique = text;
+
+                for (int number = 2; taken.Add(unique) == false; number++)
+                {
+                    unique = text + SheetXml.Text(number);
+                }
+
+                columns[index] = unique;
+                WriteHeadingCells(table.Sheet, table.Range.First.Row, table.Range.First.Column + index, [unique]);
+            }
+
+            TableDefinition renamed = table with { Columns = columns };
+
+            loaded.TableDefinitions[table.Name] = renamed with { HeadingCells = HeadingCells(renamed) };
+
+            book.EditedTables.Add(table.Name);
+            RenameInFormulas(renamed, table.Columns, columns);
+        }
+    }
+
+    private static List<string> HeadingCells(TableDefinition table)
+    {
+        List<string> cells = [];
+
+        for (int index = 0; index < table.Columns.Count; index++)
+        {
+            string text = string.Empty;
+
+            if (table.Range.First.Column + index <= table.Range.Last.Column && table.Sheet.TryGetEntry(table.Range.First.Row, table.Range.First.Column + index, out CellEntry? entry) == true)
+            {
+                text = entry.Cell.Value.ToString();
+            }
+
+            cells.Add(text);
+        }
+
+        return cells;
+    }
+
+    /// <summary>Formulas on every sheet and defined names follow a column's new name.</summary>
+    private void RenameInFormulas(TableDefinition table, IReadOnlyList<string> before, List<string> after)
+    {
+        Dictionary<string, string> names = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int index = 0; index < Math.Min(before.Count, after.Count); index++)
+        {
+            if (string.Equals(before[index], after[index], StringComparison.Ordinal) == false)
+            {
+                names.TryAdd(before[index].Trim(), after[index]);
+            }
+        }
+
+        if (names.Count == 0)
+        {
+            return;
+        }
+
+        foreach (Worksheet sheet in book.Sheets)
+        {
+            sheet.ChangeFormulas((formula, row, column) => StructuredReferences.RenameColumns(formula, table, names, sheet, row, column));
+        }
+
+        for (int index = 0; index < book.DefinedNames.Count; index++)
+        {
+            DefinedName defined = book.DefinedNames[index];
+            book.DefinedNames[index] = defined with { Formula = StructuredReferences.RenameColumns(defined.Formula, table, names, table.Sheet, -1, -1) };
         }
     }
 
@@ -307,22 +442,34 @@ internal sealed class TableRegistry
                 text = entry.Cell.Value.ToString().Trim();
             }
 
-            if (text.Length == 0)
-            {
-                text = "Column" + SheetXml.Text(index + 1);
-            }
-
             string unique = text;
             int number = 2;
 
-            while (taken.Contains(unique) == true)
+            while (text.Length > 0 && taken.Add(unique) == false)
             {
                 unique = text + SheetXml.Text(number);
                 number++;
             }
 
-            taken.Add(unique);
             headings.Add(unique);
+        }
+
+        // The empty ones last: one that is put in must not take the name of a column that is there.
+        for (int index = 0; index < count; index++)
+        {
+            if (headings[index].Length > 0)
+            {
+                continue;
+            }
+
+            string name = "Column" + SheetXml.Text(index + 1);
+
+            for (int number = 1; taken.Add(name) == false; number++)
+            {
+                name = "Column" + SheetXml.Text(number);
+            }
+
+            headings[index] = name;
         }
 
         return headings;

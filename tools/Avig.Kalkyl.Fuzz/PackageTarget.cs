@@ -136,7 +136,7 @@ internal static class PackageTarget
     ];
 
     /// <summary>Things that are easy to get wrong in a reader of spreadsheet XML.</summary>
-    private static readonly string[] Tokens =
+    internal static readonly string[] Tokens =
     [
         "<", ">", "\"", "/>", "</c>", "</row>", "&amp;", "&#0;", "&#x1F;", "&#xD800;", "&lt;", "&bogus;",
         "<!DOCTYPE x [<!ENTITY e \"eeeeeeeeee\">]>", "&e;", "<![CDATA[x]]>", "<!-- c -->", "<?pi x?>",
@@ -170,6 +170,13 @@ internal static class PackageTarget
     /// <summary>Set by <c>--repro FILE --dump DIR</c>: the built and the saved package are written there to open and compare.</summary>
     public static string DumpDirectory { get; set; } = string.Empty;
 
+    /// <summary>Writes a file to <see cref="DumpDirectory"/>, if there is one.</summary>
+    internal static async Task DumpAsync(string name, byte[] file)
+    {
+        using MemoryStream stream = new(file);
+        await DumpAsync(name, stream);
+    }
+
     private static async Task DumpAsync(string name, MemoryStream file)
     {
         if (DumpDirectory.Length == 0)
@@ -187,7 +194,7 @@ internal static class PackageTarget
         return new FuzzTarget("xlsx-part", "one part of a valid workbook replaced; read, recalculate, save, reopen", RunAsync, Generate);
     }
 
-    private static byte[] Generate(Random random)
+    internal static byte[] Generate(Random random)
     {
         int part = random.Next(Parts.Length);
 
@@ -272,7 +279,7 @@ internal static class PackageTarget
     }
 
     /// <summary>A refused file must have a kind an application can show its users (SEC-10).</summary>
-    private static void CheckKind(KalkylErrorKind kind, string? error)
+    internal static void CheckKind(KalkylErrorKind kind, string? error)
     {
         if (kind == KalkylErrorKind.Unknown)
         {

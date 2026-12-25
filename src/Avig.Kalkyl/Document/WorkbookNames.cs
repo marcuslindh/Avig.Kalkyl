@@ -98,6 +98,7 @@ public sealed partial class Workbook
 
         ChangedNames.RemoveAll(changed => SameName(changed, name, scope) == true);
         ChangedNames.Add((name, scope));
+        EverythingChanged = true;
         MarkChanged();
 
         return Result.Success();
@@ -133,6 +134,7 @@ public sealed partial class Workbook
             RemovedNames.Add((name, scope));
         }
 
+        EverythingChanged = true;
         MarkChanged();
 
         return Result.Success();
