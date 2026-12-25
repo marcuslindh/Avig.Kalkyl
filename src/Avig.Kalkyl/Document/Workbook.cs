@@ -1173,7 +1173,17 @@ public sealed partial class Workbook
 
             book.iteration = reader.Iteration;
 
-            Result loaded = await DocumentLoader.LoadAsync(book, reader, cancellationToken);
+            Result loaded;
+
+            try
+            {
+                loaded = await DocumentLoader.LoadAsync(book, reader, cancellationToken);
+            }
+            catch (InvalidDataException exception)
+            {
+                // A part read here for the first time (metadata, pictures in cells) can be damaged too.
+                return Result<Workbook>.Invalid(KalkylError.Describe(exception));
+            }
 
             if (loaded.IsFailure(out string? error, out ResultStatus status) == true)
             {

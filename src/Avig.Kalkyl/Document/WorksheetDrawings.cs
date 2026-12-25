@@ -180,6 +180,12 @@ public sealed partial class Worksheet
             return false;
         }
 
+        // An anchor off the sheet, in a damaged file, is over no cells.
+        if (from.Row >= CellAddress.MaxRows || from.Column >= CellAddress.MaxColumns)
+        {
+            return false;
+        }
+
         CellAddress first = new(from.Row, from.Column);
         area = new CellRange(first, first);
 
@@ -271,19 +277,30 @@ public sealed partial class Worksheet
 
         try
         {
-            string? target = null;
+            // By id, where the last of two with the same one counts, as when the workbook is saved.
+            OrderedDictionary<string, string?> targets = new(StringComparer.Ordinal);
 
             using (Stream stream = rels.Open())
             using (XmlReader xml = XmlParts.CreateReader(stream))
             {
-                while (xml.Read() == true && target is null)
+                while (xml.Read() == true)
                 {
-                    if (XmlParts.IsElement(xml, "Relationship") == true && xml.GetAttribute("Type")?.EndsWith("/drawing", StringComparison.Ordinal) == true && xml.GetAttribute("TargetMode") is not "External")
+                    // Without an Id it is not a relationship: saving and RemoveActiveContent do not see it either.
+                    if (XmlParts.IsElement(xml, "Relationship") == false || xml.GetAttribute("Id") is not string id || xml.GetAttribute("TargetMode") is "External" || xml.GetAttribute("Target") is not string found)
                     {
-                        target = xml.GetAttribute("Target");
+                        continue;
+                    }
+
+                    targets[id] = null;
+
+                    if (xml.GetAttribute("Type")?.EndsWith("/drawing", StringComparison.Ordinal) == true)
+                    {
+                        targets[id] = found;
                     }
                 }
             }
+
+            string? target = targets.Values.FirstOrDefault(value => value is not null);
 
             if (target is null || XmlParts.TryFindEntry(archive, Ooxml.ResolveTarget(Source.Path, target), out ZipArchiveEntry? entry) == false)
             {

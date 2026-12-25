@@ -465,6 +465,13 @@ public sealed class XlsxReader : IAsyncDisposable
 
             if (Ooxml.IsRelationship(relationship.Type, "worksheet") == false)
             {
+                // Chart, dialog and macro sheets are kept in the sheet list. A relationship to something else (a damaged
+                // file) is no sheet at all.
+                if (kind.EndsWith("sheet", StringComparison.OrdinalIgnoreCase) == false)
+                {
+                    kind = string.Empty;
+                }
+
                 declaredSheets.Add(new DeclaredSheet(name, relationshipId, sheetId, visibility, kind, -1));
 
                 continue;
@@ -511,6 +518,17 @@ public sealed class XlsxReader : IAsyncDisposable
                 {
                     // Damaged bags only cost the checkboxes; the cells keep their values.
                 }
+            }
+        }
+
+        // A part that is both a sheet and the styles, the strings or the workbook itself: saving wrote it once for each.
+        foreach ((string type, string target) in workbookRelationships.Values.Append(("workbook", "/" + workbookPath)))
+        {
+            string path = Ooxml.ResolveTarget(workbookPath, target);
+
+            if (Ooxml.IsRelationship(type, "worksheet") == false && sheets.Find(sheet => string.Equals(sheet.Path, path, StringComparison.OrdinalIgnoreCase) == true) is SheetPart shared)
+            {
+                return Result<XlsxReader>.Invalid($"The file is damaged: the sheet '{shared.Info.Name}' points to '{path}', which is another part of the workbook too.");
             }
         }
 

@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using Avig.Kalkyl.Reading;
 using Avig.Kalkyl.Formulas;
 
 namespace Avig.Kalkyl.Internal;
@@ -76,7 +77,7 @@ internal sealed record RuleEdit(bool Validation, int Priority, string Ranges)
             return true;
         }
 
-        return Priority > 0 && (int?)item.Attribute("priority") == Priority;
+        return Priority > 0 && XmlParts.Number(item.Attribute("priority"), int.MinValue) == Priority;
     }
 
     /// <summary>The x14:id inside a rule's extension list, which names its x14 twin.</summary>

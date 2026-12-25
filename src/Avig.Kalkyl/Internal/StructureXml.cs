@@ -66,6 +66,7 @@ internal static partial class StructureXml
         }
 
         List<XElement> gone = [];
+        AlignReplies(element);
 
         foreach (XElement item in element.DescendantsAndSelf().ToList())
         {
@@ -120,6 +121,27 @@ internal static partial class StructureXml
         }
 
         return RemoveEmptyLists(element);
+    }
+
+    /// <summary>
+    /// Puts each reply on the cell of its comment. In a damaged file it can be on another one, and would stay as a thread of
+    /// its own when the comment is deleted with its cell.
+    /// </summary>
+    private static void AlignReplies(XElement element)
+    {
+        Dictionary<string, string> cells = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (XElement comment in element.Elements().Where(item => item.Name.LocalName == "threadedComment" && item.Attribute("ref") is not null))
+        {
+            if ((string?)comment.Attribute("parentId") is string parent && cells.TryGetValue(parent, out string? cell) == true)
+            {
+                comment.SetAttributeValue("ref", cell);
+            }
+            else if ((string?)comment.Attribute("id") is string id)
+            {
+                cells[id] = comment.Attribute("ref")!.Value;
+            }
+        }
     }
 
     /// <summary>Whether a change is an edit of one of the sheet's rules or sparkline groups, made in turn with the moves.</summary>
@@ -270,9 +292,10 @@ internal static partial class StructureXml
             Match column = ColumnPattern().Match(shape);
             (int Rows, int Columns)? shift = null;
 
-            if (row.Success == true && column.Success == true)
+            if (int.TryParse(row.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int rowIndex) == true && rowIndex < CellAddress.MaxRows
+                && int.TryParse(column.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int columnIndex) == true && columnIndex < CellAddress.MaxColumns)
             {
-                CellAddress cell = new(int.Parse(row.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(column.Groups[1].Value, CultureInfo.InvariantCulture));
+                CellAddress cell = new(rowIndex, columnIndex);
 
                 if (TryMoveCell(cell, sheet, changes, out CellAddress moved) == false)
                 {

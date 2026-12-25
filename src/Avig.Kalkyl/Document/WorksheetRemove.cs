@@ -58,31 +58,42 @@ public sealed partial class Worksheet
     {
         get
         {
-            List<HyperlinkInfo> links = [];
-            Dictionary<string, string> targets = FileRelationshipTargets();
-
-            foreach (XElement link in FileElements("hyperlinks").SelectMany(element => element.Elements()).Where(element => element.Name.LocalName == "hyperlink"))
-            {
-                if (CellRange.TryParse(((string?)link.Attribute("ref") ?? string.Empty).Replace("$", string.Empty, StringComparison.Ordinal), out CellRange range) == false)
-                {
-                    continue;
-                }
-
-                string? url = null;
-                string? id = (string?)link.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "id");
-
-                if (id is not null && targets.TryGetValue(id, out string? target) == true)
-                {
-                    url = target;
-                }
-
-                links.Add(new HyperlinkInfo(range.First, url, (string?)link.Attribute("location"), (string?)link.Attribute("tooltip")));
-            }
-
+            // A link added to a cell takes the place of the one the file has there.
+            HashSet<string> added = new(extras.Hyperlinks.Select(pair => pair.Cell.ToString()), StringComparer.OrdinalIgnoreCase);
+            List<HyperlinkInfo> links = FileHyperlinks(added);
             links.AddRange(extras.Hyperlinks.Select(pair => new HyperlinkInfo(pair.Cell, pair.Link.Url, pair.Link.Location, pair.Link.Tooltip)));
 
             return links;
         }
+    }
+
+    /// <summary>The links of the file's sheet part, where they are now, but those on the cells in <paramref name="replaced"/>.</summary>
+    private List<HyperlinkInfo> FileHyperlinks(HashSet<string> replaced)
+    {
+        List<HyperlinkInfo> links = [];
+        Dictionary<string, string> targets = FileRelationshipTargets();
+
+        foreach (XElement link in FileElements("hyperlinks").SelectMany(element => element.Elements()).Where(element => element.Name.LocalName == "hyperlink"))
+        {
+            string reference = (string?)link.Attribute("ref") ?? string.Empty;
+
+            if (replaced.Contains(reference) == true || CellRange.TryParse(reference.Replace("$", string.Empty, StringComparison.Ordinal), out CellRange range) == false)
+            {
+                continue;
+            }
+
+            string? url = null;
+            string? id = (string?)link.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "id");
+
+            if (id is not null && targets.TryGetValue(id, out string? target) == true)
+            {
+                url = target;
+            }
+
+            links.Add(new HyperlinkInfo(range.First, url, (string?)link.Attribute("location"), (string?)link.Attribute("tooltip")));
+        }
+
+        return links;
     }
 
     /// <summary>
@@ -122,7 +133,7 @@ public sealed partial class Worksheet
                 {
                     formats.Add(new ConditionalFormatInfo(ranges, (string?)rule.Attribute("type") ?? string.Empty)
                     {
-                        Priority = (int?)rule.Attribute("priority") ?? 0,
+                        Priority = XmlParts.Number(rule.Attribute("priority"), 0),
                         Formulas = [.. rule.Elements().Where(child => child.Name.LocalName is "formula" or "f").Select(child => child.Value)],
                         LinkId = (string?)rule.Attribute("id") ?? RuleEdit.LinkOf(rule),
                     });
@@ -214,7 +225,7 @@ public sealed partial class Worksheet
     public Result RemoveHyperlink(CellAddress cell)
     {
         CellRange range = new(cell, cell);
-        bool inFile = Hyperlinks.Any(link => link.Cell == cell) == true && extras.Hyperlinks.Any(pair => pair.Cell == cell) == false;
+        bool inFile = FileHyperlinks([]).Any(link => link.Cell == cell);
         int removed = extras.RemoveHyperlinksIn(range);
 
         if (inFile == true)
@@ -306,6 +317,7 @@ public sealed partial class Worksheet
     private List<XElement> FileElements(params string[] names)
     {
         List<XElement> elements = [];
+        HashSet<string> read = new(StringComparer.Ordinal);
         string? path = Source?.Path ?? CopiedSourcePath;
 
         if (path is null || Workbook.Package is not byte[] package)
@@ -345,6 +357,12 @@ public sealed partial class Worksheet
                 }
 
                 XElement element = (XElement)XNode.ReadFrom(xml);
+
+                // Only this one is there more than once in a sheet. Of two others, in a damaged file, saving keeps the first.
+                if (element.Name.LocalName != "conditionalFormatting" && read.Add(element.Name.LocalName) == false)
+                {
+                    continue;
+                }
 
                 foreach (XElement formula in element.DescendantsAndSelf().Where(item => item.Name.LocalName is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false).ToList())
                 {

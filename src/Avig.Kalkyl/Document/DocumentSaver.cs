@@ -53,19 +53,40 @@ internal static class DocumentSaver
             }
         }
 
-        foreach (Worksheet sheet in book.StructureChanges.Select(pair => pair.Sheet).Distinct().Where(sheet => sheet.Source is not null && book.Sheets.Contains(sheet) == true))
+        HashSet<Worksheet> changed = [.. book.StructureChanges.Select(pair => pair.Sheet)];
+        HashSet<string> tables = new(StringComparer.OrdinalIgnoreCase);
+
+        if (changed.Count == 0)
+        {
+            return parts;
+        }
+
+        foreach (Worksheet sheet in book.Sheets.Where(sheet => sheet.Source is not null))
         {
             string sheetPath = sheet.Source!.Path;
 
             foreach ((string type, string target) in (await XmlParts.ReadRelationshipsAsync(original, Ooxml.RelationshipsPath(sheetPath), cancellationToken)).Values)
             {
+                string path = Ooxml.ResolveTarget(sheetPath, target);
+
+                // A table that two sheets point to, in a damaged file, is the first one's, as when it is read.
+                if (type.EndsWith("/table", StringComparison.Ordinal) == true && tables.Add(path) == false)
+                {
+                    continue;
+                }
+
+                if (changed.Contains(sheet) == false)
+                {
+                    continue;
+                }
+
                 if (type.EndsWith("/drawing", StringComparison.Ordinal) == true)
                 {
-                    parts[Ooxml.ResolveTarget(sheetPath, target)] = (sheet, false);
+                    parts[path] = (sheet, false);
                 }
                 else if (type.EndsWith("/table", StringComparison.Ordinal) == true || type == ThreadedCommentsXml.ThreadedRelationship)
                 {
-                    parts[Ooxml.ResolveTarget(sheetPath, target)] = (sheet, true);
+                    parts[path] = (sheet, true);
                 }
             }
         }
@@ -312,7 +333,16 @@ internal static class DocumentSaver
         }
 
         await using ZipArchive original = await ZipArchive.CreateAsync(new MemoryStream(book.Package, false), ZipArchiveMode.Read, false, null, cancellationToken);
-        await SaveOpenedAsync(book, original, book.WorkbookPath, archive, addMetadata, cancellationToken);
+
+        try
+        {
+            await SaveOpenedAsync(book, original, book.WorkbookPath, archive, addMetadata, cancellationToken);
+        }
+        catch (XmlException exception)
+        {
+            // Parts the model does not need (drawings, tables, comments) are read for the first time here, when they must change.
+            throw new InvalidDataException($"{KalkylError.DamagedPrefix}: a part that has to change when the workbook is saved is not valid XML ({exception.Message}).", exception);
+        }
     }
 
     /// <summary>
@@ -599,6 +629,13 @@ internal static class DocumentSaver
         else
         {
             stylesPath = workbookFolder + "styles.xml";
+
+            // In a damaged file a sheet can have that name.
+            for (int number = 2; book.Sheets.Any(sheet => string.Equals(sheet.Source?.Path, stylesPath, StringComparison.OrdinalIgnoreCase) == true) == true; number++)
+            {
+                stylesPath = workbookFolder + "styles" + SheetXml.Text(number) + ".xml";
+            }
+
             written.Add(stylesPath);
             int idNumber = 1;
 
@@ -666,7 +703,7 @@ internal static class DocumentSaver
 
         XmlParts.TryFindEntry(original, workbookPath, out ZipArchiveEntry? workbookEntry);
         await WritePartAsync(archive, workbookPath, xml => WritePatchedWorkbookAsync(xml, workbookEntry!, book, added, hasFormulas, sheetList, removal, pivots, pivotIds, cancellationToken), cancellationToken);
-        await WritePartAsync(archive, workbookRelsPath, xml => WritePatchedWorkbookRelationshipsAsync(xml, original, workbookRelsPath, added, addedStylesId, book.DropsVba, new HashSet<string>([.. removal.RemovedIds(workbookPath), .. droppedRichIds], StringComparer.Ordinal), pivots, pivotIds, metadata, extraRelationships, cancellationToken), cancellationToken);
+        await WritePartAsync(archive, workbookRelsPath, xml => WritePatchedWorkbookRelationshipsAsync(xml, original, workbookRelsPath, added, addedStylesId, stylesPath, book.DropsVba, new HashSet<string>([.. removal.RemovedIds(workbookPath), .. droppedRichIds], StringComparer.Ordinal), pivots, pivotIds, metadata, extraRelationships, cancellationToken), cancellationToken);
         await WritePartAsync(archive, "[Content_Types].xml", xml => WritePatchedContentTypesAsync(xml, original, book, workbookPath, added, calcChainPath, addedStylesId is not null, stylesPath, drawings, pivots, removal, metadata, droppedRich, cancellationToken), cancellationToken);
         Dictionary<string, (Worksheet Sheet, bool Table)> movedParts = await MovedPartsAsync(book, original, cancellationToken);
 
@@ -758,12 +795,22 @@ internal static class DocumentSaver
 
             if (Ooxml.IsRelationship(type, "styles") == true)
             {
-                stylesPath = path;
+                // Of two, in a damaged file, the reader takes one whose part is there.
+                if (stylesPath is null || XmlParts.TryFindEntry(original, path, out _) == true)
+                {
+                    stylesPath = path;
+                }
             }
             else if (Ooxml.IsRelationship(type, "calcChain") == true)
             {
                 calcChainPath = path;
             }
+        }
+
+        // The calculation chain is left out, but not when it is, in a damaged file, a part with another role too.
+        if (calcChainPath is not null && relationships.Values.Any(item => Ooxml.IsRelationship(item.Type, "calcChain") == false && string.Equals(Ooxml.ResolveTarget(workbookPath, item.Target), calcChainPath, StringComparison.OrdinalIgnoreCase) == true) == true)
+        {
+            calcChainPath = null;
         }
 
         foreach (ZipArchiveEntry entry in original.Entries)
@@ -785,6 +832,8 @@ internal static class DocumentSaver
                 }
             }
         }
+
+        await DrawingPackage.AddReferencedIdsAsync(original, workbookPath, ids, cancellationToken);
 
         return (stylesPath, calcChainPath, ids, paths);
     }
@@ -1027,6 +1076,12 @@ internal static class DocumentSaver
     {
         string relsPath = Ooxml.RelationshipsPath(sheetPath);
         HashSet<string> ids = await DrawingPackage.ReadRelationshipIdsAsync(original, relsPath, cancellationToken);
+
+        if (sheet.Extras.Drawings.Count > 0 || sheet.Extras.ExternalHyperlinks.Any() == true || pivots.Sheets.ContainsKey(sheet) == true)
+        {
+            await DrawingPackage.AddReferencedIdsAsync(original, sheetPath, ids, cancellationToken);
+        }
+
         List<PartRelationship> added = [];
         List<string> written = [];
         string? drawingId = null;
@@ -1608,6 +1663,18 @@ internal static class DocumentSaver
             insertOnly.Add("conditionalFormatting");
         }
 
+        // As in the workbook part: what the file has itself is written where the file has it, or its own entries would be lost
+        // when its elements are out of order.
+        int orderOf(string name)
+        {
+            if (source.Elements.Contains(name) == true && insertOnly.Contains(name) == false)
+            {
+                return int.MaxValue;
+            }
+
+            return SheetXml.OrderOf(name);
+        }
+
         HashSet<string> owned = [.. replacements.Keys.Where(key => insertOnly.Contains(key) == false)];
 
         if (reader.IsEmptyElement == false)
@@ -1631,7 +1698,7 @@ internal static class DocumentSaver
                 // original sheetData as well, so the file held two and the edit was lost.
                 if (SheetXml.IsKnown(name) == true)
                 {
-                    await WritePendingBeforeAsync(replacements, SheetXml.OrderOf(name), SheetXml.OrderOf);
+                    await WritePendingBeforeAsync(replacements, SheetXml.OrderOf(name), orderOf);
                 }
 
                 if (patches.Remove(name, out Func<XElement?, Task>? patch) == true)
@@ -1941,6 +2008,24 @@ internal static class DocumentSaver
         await xml.WriteEndDocumentAsync();
     }
 
+    /// <summary>The names of the elements directly in a part's root.</summary>
+    private static async Task<HashSet<string>> ReadChildNamesAsync(ZipArchiveEntry entry, CancellationToken cancellationToken)
+    {
+        HashSet<string> names = new(StringComparer.Ordinal);
+        await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
+        using XmlReader reader = XmlParts.CreateReader(stream);
+
+        while (await reader.ReadAsync() == true)
+        {
+            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1)
+            {
+                names.Add(reader.LocalName);
+            }
+        }
+
+        return names;
+    }
+
     private static async Task WritePatchedWorkbookAsync(XmlWriter xml, ZipArchiveEntry entry, Workbook book, List<NewSheet> added, bool hasFormulas, SheetList sheetList, ActiveContentRemoval removal, PivotPackage pivots, List<string> pivotIds, CancellationToken cancellationToken)
     {
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
@@ -1992,7 +2077,20 @@ internal static class DocumentSaver
             pending["extLst"] = () => WriteWorkbookExtensionsAsync(xml, null, pivots, pivotIds, cancellationToken);
         }
 
-        int orderOf(string name) => OrderIn(WorkbookOrder, name);
+        // What the file has itself is written where the file has it, not before: in a file with its elements out of order
+        // the names were written without the file's own, and those were then skipped.
+        HashSet<string> present = await ReadChildNamesAsync(entry, cancellationToken);
+
+        int orderOf(string name)
+        {
+            if (present.Contains(name) == true)
+            {
+                return int.MaxValue;
+            }
+
+            return OrderIn(WorkbookOrder, name);
+        }
+
         HashSet<string> owned = [.. pending.Keys];
 
         if (reader.IsEmptyElement == false)
@@ -2014,7 +2112,7 @@ internal static class DocumentSaver
                 // list in front of it, or the original list is copied too and every sheet appears twice.
                 if (Array.IndexOf(WorkbookOrder, name) >= 0)
                 {
-                    await WritePendingBeforeAsync(pending, orderOf(name), orderOf);
+                    await WritePendingBeforeAsync(pending, OrderIn(WorkbookOrder, name), orderOf);
                 }
 
                 if (owned.Contains(name) == true && pending.ContainsKey(name) == false)
@@ -2611,13 +2709,27 @@ internal static class DocumentSaver
         await xml.WriteEndElementAsync();
     }
 
-    private static async Task WritePatchedWorkbookRelationshipsAsync(XmlWriter xml, ZipArchive original, string relsPath, List<NewSheet> added, string? addedStylesId, bool removeMacros, HashSet<string> removedIds, PivotPackage pivots, List<string> pivotIds, MetadataPart? metadata, List<(string Id, string Type, string Target)> extraRelationships, CancellationToken cancellationToken)
+    /// <summary>
+    /// Whether another relationship with the same id counts instead: in a damaged file with an id twice the last one is
+    /// read. Copying both brought the first one back when the last was one that is left out (calcChain).
+    /// </summary>
+    private static bool IsReplaced(XmlReader relationship, string id, Dictionary<string, (string Type, string Target)> read)
+    {
+        return string.Equals(relationship.GetAttribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase) == false
+            && relationship.GetAttribute("Type") is string type
+            && relationship.GetAttribute("Target") is string target
+            && read.TryGetValue(id, out (string Type, string Target) counts) == true
+            && (counts.Type != type || counts.Target != target);
+    }
+
+    private static async Task WritePatchedWorkbookRelationshipsAsync(XmlWriter xml, ZipArchive original, string relsPath, List<NewSheet> added, string? addedStylesId, string? stylesPath, bool removeMacros, HashSet<string> removedIds, PivotPackage pivots, List<string> pivotIds, MetadataPart? metadata, List<(string Id, string Type, string Target)> extraRelationships, CancellationToken cancellationToken)
     {
         await xml.WriteStartDocumentAsync(true);
         await xml.WriteStartElementAsync(null, "Relationships", Ooxml.PackageRelationshipsNamespace);
 
         if (XmlParts.TryFindEntry(original, relsPath, out ZipArchiveEntry? entry) == true)
         {
+            Dictionary<string, (string Type, string Target)> read = await XmlParts.ReadRelationshipsAsync(original, relsPath, cancellationToken);
             await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
             using XmlReader reader = XmlParts.CreateReader(stream);
 
@@ -2632,7 +2744,7 @@ internal static class DocumentSaver
 
                 string relationshipType = reader.GetAttribute("Type") ?? string.Empty;
 
-                bool removed = reader.GetAttribute("Id") is string id && removedIds.Contains(id) == true;
+                bool removed = reader.GetAttribute("Id") is string id && (removedIds.Contains(id) == true || IsReplaced(reader, id, read) == true);
 
                 if (removed == true || Ooxml.IsRelationship(relationshipType, "calcChain") == true || (removeMacros == true && relationshipType.EndsWith("/vbaProject", StringComparison.Ordinal) == true))
                 {
@@ -2653,9 +2765,9 @@ internal static class DocumentSaver
             await WriteRelationshipAsync(xml, part.RelationshipId, Ooxml.WorksheetRelationship, part.Target, null);
         }
 
-        if (addedStylesId is not null)
+        if (addedStylesId is not null && stylesPath is not null)
         {
-            await WriteRelationshipAsync(xml, addedStylesId, Ooxml.StylesRelationship, "styles.xml", null);
+            await WriteRelationshipAsync(xml, addedStylesId, Ooxml.StylesRelationship, stylesPath[(stylesPath.LastIndexOf('/') + 1)..], null);
         }
 
         await WritePivotRelationshipsAsync(xml, pivots, pivotIds);
@@ -2796,6 +2908,13 @@ internal static class DocumentSaver
         if (addStyles == true && stylesPath is not null)
         {
             await WriteOverrideAsync(xml, "/" + stylesPath, Ooxml.StylesContentType);
+        }
+
+        // Older LibreOffice names each relationships part in an override instead, so one that is added here had no type and Excel
+        // refused the file.
+        if (defaults.Add("rels") == true)
+        {
+            await WriteDefaultAsync(xml, "rels", Ooxml.RelationshipsContentType);
         }
 
         // A second Default for an extension makes the package invalid, so only missing ones are added.

@@ -22,6 +22,8 @@ dotnet test Avig.Kalkyl.slnx
 # Fuzzning (tools/Avig.Kalkyl.Fuzz, se dess README)
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- all --smoke
 dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- formula-sweep --smoke --iter 110000
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-corrupt --undamaged   # riktiga filer utan skada, först
+dotnet run --project tools/Avig.Kalkyl.Fuzz -c Release -- xlsx-corrupt --smoke --iter 1000 --seed 1   # också xlsx-decay
 
 # Teckenbredderna för AutoFitColumns (Windows): skriver src/Avig.Kalkyl/Internal/FontMetrics.g.cs
 dotnet run --project tools/Avig.Kalkyl.FontGen

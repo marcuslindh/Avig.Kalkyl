@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("xlsx-part", "zip-raw", "attribute-sweep", "formula", "formula-sweep", "formula-shift", "roundtrip", "cell-text", "excel-date", "cell-address")]
+    [ValidateSet("xlsx-part", "xlsx-corrupt", "xlsx-decay", "zip-raw", "attribute-sweep", "formula", "formula-sweep", "formula-shift", "roundtrip", "cell-text", "excel-date", "cell-address")]
     [string]$Target,
 
     [int]$RuntimeSeconds = 60,

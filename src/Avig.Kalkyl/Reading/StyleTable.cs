@@ -63,19 +63,48 @@ internal sealed class StyleTable
     /// <summary>The named styles (cellStyles): name, the cellStyleXfs index, and Excel's builtinId or -1.</summary>
     public IReadOnlyList<(string Name, int XfId, int BuiltinId)> NamedStyles { get; private init; }
 
+    /// <summary>Whether the first font is plain: not bold, italic, underlined or struck through.</summary>
+    public bool HasPlainFont { get; private init; } = true;
+
+    /// <summary>Whether the first fill is no fill, as in every file but a damaged one.</summary>
+    public bool HasPlainFill { get; private init; } = true;
+
+    /// <summary>Whether the first border is no border.</summary>
+    public bool HasPlainBorder { get; private init; } = true;
+
+    /// <summary>The names of the lists the file has, the empty ones too.</summary>
+    public IReadOnlySet<string> Lists { get; private init; } = new HashSet<string>(StringComparer.Ordinal);
+
     /// <summary>Whether the file has the lists a new named style goes into (borders, cellStyleXfs, cellStyles).</summary>
     public bool HasStyleLists { get; private init; }
 
     public bool IsDate(int index)
     {
-        return index >= 0 && index < dates.Length && dates[index] == true;
+        return dates.Length > 0 && dates[InRange(index, dates.Length)] == true;
+    }
+
+    /// <summary>Whether a row's or column's style attribute is one of the file's cell formats.</summary>
+    public bool Has(string? index)
+    {
+        return int.TryParse(index, NumberStyles.None, CultureInfo.InvariantCulture, out int number) == true && number < styles.Length;
+    }
+
+    /// <summary>The index, or 0 (the default) when a damaged file has no entry with it.</summary>
+    internal static int InRange(int index, int count)
+    {
+        if (index >= 0 && index < count)
+        {
+            return index;
+        }
+
+        return 0;
     }
 
     public Style StyleAt(int index)
     {
-        if (index >= 0 && index < styles.Length)
+        if (styles.Length > 0)
         {
-            return styles[index];
+            return styles[InRange(index, styles.Length)];
         }
 
         return Style.Default;
@@ -92,6 +121,7 @@ internal sealed class StyleTable
         List<(string Name, int XfId, int BuiltinId)> namedStyles = [];
         int borders = 0;
         HashSet<string> lists = new(StringComparer.Ordinal);
+        HashSet<string> filled = new(StringComparer.Ordinal);
         int differentialFormats = 0;
         await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
         using XmlReader reader = XmlParts.CreateReader(stream);
@@ -114,18 +144,23 @@ internal sealed class StyleTable
 
             switch (reader.LocalName)
             {
-                case "numFmt":
-                    if (int.TryParse(reader.GetAttribute("numFmtId"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) == true)
+                case "numFmt" when section == "numFmts" && reader.Depth == sectionDepth + 1:
+                    if (int.TryParse(reader.GetAttribute("numFmtId"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) == true && id != 0)
                     {
+                        // 0 is General in every file, and what a cell without a format of its own has.
                         customFormats[id] = reader.GetAttribute("formatCode") ?? string.Empty;
                     }
 
                     break;
 
-                case "fonts" or "fills" or "cellXfs" or "dxfs" or "borders" or "cellStyleXfs" or "cellStyles" when reader.IsEmptyElement == false:
-                    section = reader.LocalName;
-                    sectionDepth = reader.Depth;
-                    lists.Add(section);
+                case "numFmts" or "fonts" or "fills" or "cellXfs" or "dxfs" or "borders" or "cellStyleXfs" or "cellStyles" when reader.Depth == 1:
+                    // Only the first list counts when a damaged file has two; the second is not written back.
+                    if (lists.Add(reader.LocalName) == true && reader.IsEmptyElement == false)
+                    {
+                        section = reader.LocalName;
+                        sectionDepth = reader.Depth;
+                        filled.Add(section);
+                    }
 
                     break;
 
@@ -174,10 +209,10 @@ internal sealed class StyleTable
             }
         }
 
-        return Build(customFormats, fonts, fills, cellFormats, differentialFormats, namedStyles, (borders, styleFormats, lists.Contains("borders") == true && lists.Contains("cellStyleXfs") == true && lists.Contains("cellStyles") == true), borderList, checkboxes ?? new HashSet<int>());
+        return Build(customFormats, fonts, fills, cellFormats, differentialFormats, namedStyles, (borders, styleFormats, filled.Contains("borders") == true && filled.Contains("cellStyleXfs") == true && filled.Contains("cellStyles") == true, lists), borderList, checkboxes ?? new HashSet<int>());
     }
 
-    private static StyleTable Build(Dictionary<int, string> customFormats, List<FontInfo> fonts, List<FillInfo> fills, List<FormatInfo> cellFormats, int differentialFormats, List<(string Name, int XfId, int BuiltinId)> namedStyles, (int Borders, List<(int FormatId, int FontId, int FillId, int BorderId)> StyleFormats, bool HasLists) lists, List<CellBorder> borderList, IReadOnlySet<int> checkboxes)
+    private static StyleTable Build(Dictionary<int, string> customFormats, List<FontInfo> fonts, List<FillInfo> fills, List<FormatInfo> cellFormats, int differentialFormats, List<(string Name, int XfId, int BuiltinId)> namedStyles, (int Borders, List<(int FormatId, int FontId, int FillId, int BorderId)> StyleFormats, bool HasLists, HashSet<string> Names) lists, List<CellBorder> borderList, IReadOnlySet<int> checkboxes)
     {
         Style[] styles = new Style[cellFormats.Count];
         bool[] dates = new bool[cellFormats.Count];
@@ -188,17 +223,20 @@ internal sealed class StyleTable
             baseFont = fonts[0];
         }
 
+        // What the font does not say is written into the fonts that are added.
+        baseFont = baseFont with { Size = baseFont.Size ?? 11, Name = baseFont.Name ?? "Calibri" };
+
         int maxFormatId = 0;
 
         foreach (int customId in customFormats.Keys)
         {
-            maxFormatId = Math.Max(maxFormatId, customId);
+            maxFormatId = Math.Max(maxFormatId, Sensible(customId));
         }
 
         for (int index = 0; index < cellFormats.Count; index++)
         {
             FormatInfo format = cellFormats[index];
-            maxFormatId = Math.Max(maxFormatId, format.FormatId);
+            maxFormatId = Math.Max(maxFormatId, Sensible(format.FormatId));
             string? code = null;
 
             if (customFormats.TryGetValue(format.FormatId, out string? custom) == true)
@@ -230,9 +268,9 @@ internal sealed class StyleTable
 
             FillInfo fill = default;
 
-            if (format.FillId >= 0 && format.FillId < fills.Count)
+            if (fills.Count > 0)
             {
-                fill = fills[format.FillId];
+                fill = fills[InRange(format.FillId, fills.Count)];
             }
 
             CellBorder? border = null;
@@ -262,8 +300,8 @@ internal sealed class StyleTable
                 DoubleUnderline = font.DoubleUnderline,
                 Strikethrough = font.Strike,
                 FontColor = Different(font.Color, baseFont.Color),
-                FontSize = DifferentSize(font.Size, baseFont.Size),
-                FontName = Different(font.Name, baseFont.Name),
+                FontSize = DifferentSize(font.Size ?? 11, baseFont.Size),
+                FontName = Different(font.Name ?? "Calibri", baseFont.Name),
                 Background = fill.Background,
                 Pattern = fill.Pattern,
                 PatternColor = fill.PatternColor,
@@ -279,20 +317,35 @@ internal sealed class StyleTable
                 Unlocked = format.Unlocked,
                 HideFormula = format.HideFormula,
                 Checkbox = format.Complement >= 0 && checkboxes.Contains(format.Complement) == true,
-                NamedStyle = NamedOf(format.XfId, namedStyles),
+                NamedStyle = NamedOf(InRange(format.XfId, lists.StyleFormats.Count), namedStyles),
             };
 
             styles[index] = Intern(style);
         }
 
-        return new StyleTable(styles, dates, fonts.Count, fills.Count, maxFormatId, baseFont.Name ?? "Calibri", baseFont.Size ?? 11)
+        return new StyleTable(styles, dates, fonts.Count, fills.Count, maxFormatId, baseFont.Name, baseFont.Size.Value)
         {
             DifferentialFormatCount = differentialFormats,
             BorderCount = lists.Borders,
             StyleFormats = lists.StyleFormats,
             NamedStyles = namedStyles,
             HasStyleLists = lists.HasLists,
+            Lists = lists.Names,
+            HasPlainFont = baseFont is { Bold: false, Italic: false, Underline: false, DoubleUnderline: false, Strike: false },
+            HasPlainFill = fills.Count == 0 || fills[0] == default,
+            HasPlainBorder = borderList.Count == 0 || borderList[0].IsEmpty == true,
         };
+    }
+
+    /// <summary>A number format id to count on from: 0 for one so high (in a damaged file) that there is no room after it.</summary>
+    private static int Sensible(int formatId)
+    {
+        if (formatId > int.MaxValue / 2)
+        {
+            return 0;
+        }
+
+        return formatId;
     }
 
     /// <summary>The named style of a cell format's xfId; null for Normal or an xfId no cellStyle names.</summary>

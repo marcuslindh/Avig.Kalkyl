@@ -103,6 +103,7 @@ internal sealed class DrawingPackage
         string drawingPath = drawing.FullName.Replace('\\', '/');
         string relsPath = Ooxml.RelationshipsPath(drawingPath);
         HashSet<string> usedIds = await ReadRelationshipIdsAsync(original, relsPath, cancellationToken);
+        await AddReferencedIdsAsync(original, drawingPath, usedIds, cancellationToken);
         int firstShapeId;
 
         // The drawing is read here for the first time: the package copies drawings it does not
@@ -234,6 +235,42 @@ internal sealed class DrawingPackage
         }
 
         return ids;
+    }
+
+    /// <summary>
+    /// Adds the relationship ids a part refers to, whether they are in its .rels or not: an element whose relationship
+    /// is lost in a damaged file must not get one that is added. The cells of a sheet have none, and are passed over.
+    /// </summary>
+    public static async Task AddReferencedIdsAsync(ZipArchive original, string partPath, HashSet<string> ids, CancellationToken cancellationToken)
+    {
+        if (XmlParts.TryFindEntry(original, partPath, out ZipArchiveEntry? entry) == false)
+        {
+            return;
+        }
+
+        await using Stream stream = await XmlParts.OpenEntryAsync(entry, cancellationToken);
+        using XmlReader reader = XmlParts.CreateReader(stream);
+        await reader.ReadAsync();
+
+        while (reader.EOF == false)
+        {
+            if (XmlParts.IsElement(reader, "sheetData") == true)
+            {
+                await reader.SkipAsync();
+
+                continue;
+            }
+
+            while (reader.MoveToNextAttribute() == true)
+            {
+                if (reader.NamespaceURI.EndsWith("/relationships", StringComparison.Ordinal) == true)
+                {
+                    ids.Add(reader.Value);
+                }
+            }
+
+            await reader.ReadAsync();
+        }
     }
 
     /// <summary>The first "rIdN" not in the set, which is then added to it.</summary>

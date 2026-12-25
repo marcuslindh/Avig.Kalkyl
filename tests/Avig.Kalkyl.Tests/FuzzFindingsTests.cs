@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.RegularExpressions;
 using Avig.Kalkyl.Formulas;
 using Avig.Kalkyl.Internal;
 
@@ -629,5 +631,520 @@ public class FuzzFindingsTests
         }
 
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"The evaluation went on {watch.Elapsed} past its token.");
+    }
+
+    // From here on: found by xlsx-corrupt and xlsx-decay (2026-12-25), which damage real files. Each file is built here with the one damage.
+
+    private const string OneCell = """<row r="1"><c r="A1"><v>1</v></c></row>""";
+
+    /// <summary>A workbook as the library writes it, with one part changed as text. The part must have changed.</summary>
+    private static async Task<MemoryStream> DamageAsync(Workbook book, string part, Func<string, string> change)
+    {
+        MemoryStream file = new();
+        await book.SaveAsync(file);
+        await DamageAsync(file, part, change);
+
+        return file;
+    }
+
+    private static async Task DamageAsync(MemoryStream file, string part, Func<string, string> change)
+    {
+        file.Position = 0;
+
+        await using (ZipArchive archive = new(file, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            ZipArchiveEntry entry = archive.GetEntry(part)!;
+            string before;
+
+            using (StreamReader reader = new(entry.Open()))
+            {
+                before = await reader.ReadToEndAsync();
+            }
+
+            string after = change(before);
+            Assert.NotEqual(before, after);
+            entry.Delete();
+            await using StreamWriter writer = new(archive.CreateEntry(part).Open());
+            await writer.WriteAsync(after);
+        }
+
+        file.Position = 0;
+    }
+
+    private static Workbook OneSheet(out Worksheet sheet)
+    {
+        Workbook book = Workbook.Create();
+        Assert.True(book.AddSheet("Data").IsSuccess(out Worksheet? added));
+        sheet = added;
+        sheet["A1"] = 1;
+
+        return book;
+    }
+
+    private static Picture OnePixel()
+    {
+        byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        Assert.True(Picture.FromBytes(png).IsSuccess(out Picture? picture));
+
+        return picture;
+    }
+
+    [Fact]
+    public async Task A_broken_drawing_that_must_change_is_a_damaged_file_when_the_workbook_is_saved()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddPicture(OnePixel(), "C3");
+        await using MemoryStream file = await DamageAsync(book, "xl/drawings/drawing1.xml", xml => xml[..^10]);
+        Workbook opened = await OpenAsync(file);
+        Assert.True(opened.Sheets[0].InsertRows(0, 1).IsSuccess(out _, out _));
+
+        InvalidDataException exception = await Assert.ThrowsAsync<InvalidDataException>(() => opened.SaveAsync(new MemoryStream()));
+        Assert.StartsWith("The file is damaged", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_part_that_does_not_unpack_is_a_result_when_the_workbook_is_opened_not_an_exception()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["B1"] = Cell.FromPicture(OnePixel());
+        await using MemoryStream file = new();
+        await book.SaveAsync(file);
+        byte[] bytes = file.ToArray();
+
+        // The data of xl/metadata.xml follows its name in the local header, the first place the name is.
+        byte[] name = "xl/metadata.xml"u8.ToArray();
+        int start = bytes.AsSpan().IndexOf(name);
+        Assert.True(start > 0);
+        bytes.AsSpan(start + name.Length, 8).Fill(0xFF);
+
+        Result<Workbook> opened = await Workbook.OpenAsync(new MemoryStream(bytes), KalkylLimits.Default with { StrictZip = false });
+
+        Assert.True(opened.IsSuccess(out _) == false);
+        Assert.Equal(KalkylErrorKind.Damaged, opened.ErrorKind());
+    }
+
+    [Fact]
+    public async Task A_picture_anchored_off_the_sheet_is_over_no_cells()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddPicture(OnePixel(), "C3");
+        await using MemoryStream file = await DamageAsync(book, "xl/drawings/drawing1.xml", xml => xml.Replace("<xdr:row>2</xdr:row>", "<xdr:row>2147483647</xdr:row>", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+
+        _ = opened.Sheets[0].Drawings.Count;
+    }
+
+    [Fact]
+    public async Task A_drawing_relationship_without_an_id_is_no_relationship()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddPicture(OnePixel(), "C3");
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/_rels/sheet1.xml.rels", xml => Regex.Replace(xml, " Id=\"[^\"]*\"", string.Empty));
+        Workbook opened = await OpenAsync(file);
+
+        Assert.Empty(opened.Sheets[0].Drawings);
+    }
+
+    [Fact]
+    public async Task Of_two_drawing_relationships_with_one_id_the_last_counts_as_when_the_workbook_is_saved()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddPicture(OnePixel(), "C3");
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/_rels/sheet1.xml.rels", xml => Regex.Replace(xml, "<Relationship [^>]*/drawing\"[^>]*>", match => match.Value + match.Value.Replace("drawing1.xml", "drawing9.xml", StringComparison.Ordinal)));
+        Workbook opened = await OpenAsync(file);
+
+        Assert.Empty(opened.Sheets[0].Drawings);
+    }
+
+    [Fact]
+    public async Task Of_two_lists_of_names_the_first_is_read_and_saved()
+    {
+        const string workbook = $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="First">1</definedName></definedNames><definedNames><definedName name="Second">2</definedName></definedNames></workbook>""";
+        await using MemoryStream file = File(OneCell, workbook);
+        Workbook book = await OpenAsync(file);
+        Assert.Equal(["First"], book.Names.Select(name => name.Name));
+
+        Assert.Equal(["First"], (await SaveAndReopenAsync(book)).Names.Select(name => name.Name));
+    }
+
+    [Fact]
+    public async Task Names_after_the_calculation_settings_are_kept_when_the_workbook_is_saved()
+    {
+        const string workbook = $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="1"/><definedNames><definedName name="Rate">0.25</definedName></definedNames></workbook>""";
+        await using MemoryStream file = File(OneCell, workbook);
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0]["B1"] = Cell.FromFormula("A1*2");
+
+        Assert.Equal(["Rate"], (await SaveAndReopenAsync(book)).Names.Select(name => name.Name));
+    }
+
+    [Fact]
+    public async Task A_name_of_a_sheet_that_is_not_there_is_not_a_name_of_the_workbook()
+    {
+        const string workbook = $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Lost" sheetId="2" r:id="rId9"/></sheets><definedNames><definedName name="Region" localSheetId="1">"North"</definedName></definedNames></workbook>""";
+        await using MemoryStream file = File(OneCell, workbook);
+        Workbook book = await OpenAsync(file);
+
+        Assert.Empty(book.Names);
+        Assert.Empty((await SaveAndReopenAsync(book)).Names);
+    }
+
+    [Fact]
+    public async Task A_sheet_is_not_brought_back_by_a_relationship_that_another_with_its_id_replaced()
+    {
+        const string workbook = $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Lost" sheetId="2" r:id="rId3"/></sheets></workbook>""";
+        const string relationships = $"""
+            <Relationships xmlns="{PackageRelationships}">
+            <Relationship Id="rId1" Type="{Relationships}/worksheet" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId3" Type="{Relationships}/worksheet" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId3" Type="{Relationships}/calcChain" Target="calcChain.xml"/>
+            <Relationship Id="rId2" Type="{Relationships}/styles" Target="styles.xml"/>
+            </Relationships>
+            """;
+        await using MemoryStream file = File(OneCell, workbook, relationships);
+        Workbook book = await OpenAsync(file);
+        Assert.Equal(["Data"], book.Sheets.Select(sheet => sheet.Name));
+        book.Sheets[0]["B1"] = Cell.FromFormula("A1*2");
+
+        Assert.Equal(["Data"], (await SaveAndReopenAsync(book)).Sheets.Select(sheet => sheet.Name));
+    }
+
+    [Theory]
+    [InlineData("""<row r="1"><c r="A1"><v>1</v></c><c r="A1"/><c r="B1"><v>2</v></c></row>""")]
+    [InlineData("""<row r="1"><c r="B1"><v>2</v></c></row></sheetData><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>3</v></c></row>""")]
+    public async Task Cells_and_rows_that_are_there_twice_are_read_the_same_by_both_readers(string sheetData)
+    {
+        await using MemoryStream file = File(sheetData);
+        Workbook book = await OpenAsync(file);
+        Assert.True(book.Sheets[0]["A1"].IsEmpty);
+        Assert.Equal((CellValue)2, book.Sheets[0]["B1"].Value);
+        file.Position = 0;
+        Row only = Assert.Single(await TestFiles.ReadRowsAsync(file));
+        Assert.True(only[0].IsEmpty);
+        Assert.Equal((CellValue)2, only[1].Value);
+    }
+
+    [Fact]
+    public async Task A_sheet_that_is_also_the_styles_makes_the_file_damaged()
+    {
+        await using MemoryStream file = File(OneCell, relationships: WorkbookRelationships.Replace("worksheets/sheet1.xml", "styles.xml", StringComparison.Ordinal));
+        Result<Workbook> opened = await Workbook.OpenAsync(file);
+
+        Assert.True(opened.IsSuccess(out _) == false);
+        Assert.StartsWith("The file is damaged", opened.Error, StringComparison.Ordinal);
+        Assert.Equal(KalkylErrorKind.Damaged, opened.ErrorKind());
+    }
+
+    [Fact]
+    public async Task Styles_that_are_added_do_not_take_the_name_of_a_sheet_part()
+    {
+        const string relationships = $"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/worksheet" Target="styles.xml"/></Relationships>""";
+        await using MemoryStream file = File(OneCell, relationships: relationships, styles: $"""<worksheet xmlns="{Main}"><sheetData>{OneCell}</sheetData></worksheet>""");
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0]["B1"] = Cell.Of("x").Bold();
+        Workbook again = await SaveAndReopenAsync(book);
+
+        Assert.Equal((CellValue)1, again.Sheets[0]["A1"].Value);
+        Assert.True(again.Sheets[0]["B1"].Style.Bold);
+    }
+
+    [Theory]
+    [InlineData("a cell's format is not there", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/></cellXfs>""")]
+    [InlineData("no cellXfs", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts>""")]
+    [InlineData("no cellXfs and a bold first font", """<fonts><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="gray125"/></fill></fills><borders><border><left style="thin"/></border></borders>""")]
+    [InlineData("no lists at all", "")]
+    [InlineData("an id that is not there", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf fontId="1" fillId="1" borderId="1"/></cellXfs>""")]
+    [InlineData("cellXfs twice", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf/></cellXfs><cellXfs><xf/><xf/></cellXfs>""")]
+    [InlineData("a first font without a size", """<fonts><font/></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf/></cellXfs>""")]
+    [InlineData("the first fill is gone", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf fillId="1"/><xf fillId="1"/></cellXfs>""")]
+    [InlineData("the first border is gone", """<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border><left style="thin"/></border></borders><cellXfs><xf borderId="1"/><xf borderId="1"/></cellXfs>""")]
+    [InlineData("numFmts twice", """<numFmts><numFmt numFmtId="164" formatCode="0.0"/></numFmts><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf numFmtId="164"/></cellXfs>""")]
+    [InlineData("a format with id 0", """<numFmts><numFmt numFmtId="0" formatCode="0.00"/></numFmts><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf/></cellXfs>""")]
+    [InlineData("a format id with none after it", """<numFmts><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="2147483647" formatCode="0.00"/></numFmts><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf/><xf numFmtId="164"/></cellXfs>""")]
+    public async Task A_style_that_is_added_to_damaged_styles_reads_back_and_does_not_reach_other_cells(string damage, string lists)
+    {
+        await using MemoryStream file = File("""<row r="1" s="1" customFormat="1"><c r="A1" s="1"><v>1</v></c></row>""", styles: $"""<styleSheet xmlns="{Main}">{lists}</styleSheet>""");
+        Workbook book = await OpenAsync(file);
+        Worksheet sheet = book.Sheets[0];
+        Style before = sheet["A1"].Style;
+        Style added = Style.Default with { Bold = true, NumberFormat = "0.0000" };
+
+        sheet["B1"] = Cell.Of("x").WithStyle(added);
+        Style colored = Style.Default with { Background = "#FF0000", Border = CellBorder.All(BorderStyle.Thin) };
+
+        sheet["C1"] = Cell.Of("y").WithStyle(colored);
+        Workbook again = await SaveAndReopenAsync(book);
+
+        Assert.True(before == again.Sheets[0]["A1"].Style, $"{damage}: {before} became {again.Sheets[0]["A1"].Style}");
+        Assert.True(added == again.Sheets[0]["B1"].Style, $"{damage}: {added} became {again.Sheets[0]["B1"].Style}");
+        Assert.True(colored == again.Sheets[0]["C1"].Style, $"{damage}: {colored} became {again.Sheets[0]["C1"].Style}");
+    }
+
+    [Fact]
+    public async Task A_link_that_lost_its_relationship_does_not_get_the_address_of_one_that_is_added()
+    {
+        await using MemoryStream file = TestFiles.Package(
+            ("[Content_Types].xml", ContentTypes),
+            ("_rels/.rels", $"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>"""),
+            ("xl/workbook.xml", Workbook1),
+            ("xl/_rels/workbook.xml.rels", WorkbookRelationships),
+            ("xl/styles.xml", Styles),
+            ("xl/worksheets/sheet1.xml", $"""<worksheet xmlns="{Main}" xmlns:r="{Relationships}"><sheetData>{OneCell}</sheetData><hyperlinks><hyperlink ref="A1" r:id="rId1"/></hyperlinks></worksheet>"""));
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0].AddHyperlink("B1", Hyperlink.ToUrl("https://example.com/"));
+        Workbook again = await SaveAndReopenAsync(book);
+
+        HyperlinkInfo linked = Assert.Single(again.Sheets[0].Hyperlinks, link => link.Url is "https://example.com/");
+        Assert.Equal("B1", linked.Cell.ToString());
+    }
+
+    [Fact]
+    public async Task A_cell_with_another_value_than_its_picture_has_keeps_the_value()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["B2"] = Cell.FromPicture(OnePixel());
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/sheet1.xml", xml => xml.Replace("#VALUE!", "#N/A", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+
+        Assert.Equal(CellValue.Error("#N/A"), opened.Sheets[0]["B2"].Value);
+    }
+
+    [Fact]
+    public async Task A_rich_value_with_a_structure_that_is_no_number_is_no_picture()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["B2"] = Cell.FromPicture(OnePixel());
+        await using MemoryStream file = await DamageAsync(book, "xl/richData/rdrichvalue.xml", xml => xml.Replace(" s=\"0\"", " s=\"4294967296\"", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+
+        Assert.Null(opened.Sheets[0]["B2"].Picture);
+    }
+
+    [Fact]
+    public async Task A_priority_that_is_no_number_is_read_as_0()
+    {
+        await using MemoryStream file = TestFiles.Package(
+            ("[Content_Types].xml", ContentTypes),
+            ("_rels/.rels", $"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>"""),
+            ("xl/workbook.xml", Workbook1),
+            ("xl/_rels/workbook.xml.rels", WorkbookRelationships),
+            ("xl/styles.xml", Styles),
+            ("xl/worksheets/sheet1.xml", $"""<worksheet xmlns="{Main}"><sheetData>{OneCell}</sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="preserve"><formula>TRUE</formula></cfRule></conditionalFormatting></worksheet>"""));
+        Workbook book = await OpenAsync(file);
+
+        Assert.Equal(0, Assert.Single(book.Sheets[0].ConditionalFormats).Priority);
+    }
+
+    [Theory]
+    [InlineData("""<pageMargins left="1" right="1" top="1" bottom="1" header="0" footer="0"/><dataValidations><dataValidation type="whole" sqref="A1"><formula1>1</formula1></dataValidation></dataValidations>""")]
+    [InlineData("""<dataValidations><dataValidation type="whole" sqref="A1"><formula1>1</formula1></dataValidation></dataValidations><dataValidations><dataValidation type="whole" sqref="A2"><formula1>2</formula1></dataValidation></dataValidations>""")]
+    public async Task Rules_that_are_out_of_order_or_there_twice_are_the_same_after_one_is_added_and_saved(string elements)
+    {
+        await using MemoryStream file = TestFiles.Package(
+            ("[Content_Types].xml", ContentTypes),
+            ("_rels/.rels", $"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>"""),
+            ("xl/workbook.xml", Workbook1),
+            ("xl/_rels/workbook.xml.rels", WorkbookRelationships),
+            ("xl/styles.xml", Styles),
+            ("xl/worksheets/sheet1.xml", $"""<worksheet xmlns="{Main}"><sheetData>{OneCell}</sheetData>{elements}</worksheet>"""));
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0].AddDataValidation("B1", DataValidation.List("Yes", "No"));
+        string[] rules = [.. book.Sheets[0].DataValidations.Select(rule => rule.Ranges)];
+        Assert.Equal(["A1", "B1"], rules);
+
+        Assert.Equal(rules, (await SaveAndReopenAsync(book)).Sheets[0].DataValidations.Select(rule => rule.Ranges));
+    }
+
+    [Theory]
+    [InlineData("<x:Row>1</x:Row>", "<x:Row>99999999999</x:Row>")]
+    [InlineData("<x:Row>1</x:Row>", "<x:Row>1048576</x:Row>")]
+    public async Task Numbers_in_a_note_box_that_no_sheet_has_do_not_stop_the_workbook_from_being_saved(string text, string damaged)
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddNote("B2", new Note("A note"));
+        await using MemoryStream file = await DamageAsync(book, "xl/drawings/vmlDrawing1.vml", xml => xml.Replace(text, damaged, StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+        Assert.True(opened.Sheets[0].InsertRows(0, 1).IsSuccess(out _, out _));
+        opened.Sheets[0].AddNote("D4", new Note("Another"));
+
+        Assert.Equal(["B3", "D4"], (await SaveAndReopenAsync(opened)).Sheets[0].Notes.Select(note => note.Cell.ToString()));
+    }
+
+    [Fact]
+    public async Task A_note_is_read_once_when_two_relationships_point_to_the_comments()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddNote("B2", new Note("A note"));
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/_rels/sheet1.xml.rels", xml => xml.Replace("</Relationships>", $"""<Relationship Id="rId99" Type="{Relationships}/comments" Target="/xl/comments1.xml"/></Relationships>""", StringComparison.Ordinal));
+
+        Assert.Single((await OpenAsync(file)).Sheets[0].Notes);
+    }
+
+    [Fact]
+    public async Task A_comments_relationship_to_the_note_boxes_is_no_comments_part()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddNote("B2", new Note("A note"));
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/_rels/sheet1.xml.rels", xml => xml.Replace("/xl/comments1.xml", "/xl/drawings/vmlDrawing1.vml", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+        opened.Sheets[0].AddNote("D4", new Note("Another"));
+
+        // The boxes were written twice, once for each relationship, and the saved file could not be opened.
+        Assert.Equal(["D4"], (await SaveAndReopenAsync(opened)).Sheets[0].Notes.Select(note => note.Cell.ToString()));
+    }
+
+    [Fact]
+    public async Task A_pivot_cache_that_points_to_another_part_is_no_cache()
+    {
+        const string workbook = $"""<workbook xmlns="{Main}" xmlns:r="{Relationships}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><pivotCaches><pivotCache cacheId="0" r:id="rId2"/></pivotCaches></workbook>""";
+        await using MemoryStream file = File(OneCell, workbook);
+
+        Assert.Empty((await OpenAsync(file)).PivotCaches);
+    }
+
+    // From here on: found by two hours of libFuzzer on xlsx-corrupt and xlsx-decay (2026-12-25).
+
+    [Theory]
+    [InlineData("<c><v>1</v></c><c><v>2</v></c><c><v>3</v></c>")]
+    [InlineData("""<c r="A1"><v>1</v></c><c r="1"><v>2</v></c><c r="C99"><v>3</v></c>""")]
+    [InlineData("""<c r="A1"><v>1</v></c><c t="inlineStr"><is><t>2</t></is></c><c s="0" r=""><v>3</v></c>""")]
+    public async Task Cells_without_an_address_stay_where_they_are_when_the_one_before_is_removed(string cells)
+    {
+        await using MemoryStream file = File($"""<row r="1">{cells}</row>""");
+        Workbook book = await OpenAsync(file);
+        book.Sheets[0]["A1"] = Cell.Empty;
+        Worksheet saved = (await SaveAndReopenAsync(book)).Sheets[0];
+
+        Assert.True(saved["A1"].IsEmpty);
+        Assert.Equal("2", saved["B1"].Value.ToString());
+        Assert.Equal("3", saved["C1"].Value.ToString());
+        Assert.True(saved["D1"].IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("""<pane ySplit="2147483647" state="frozen"/>""")]
+    [InlineData("""<pane xSplit="1E+308" ySplit="2958466" state="frozen"/>""")]
+    public async Task Panes_frozen_beyond_the_sheet_do_not_stop_the_workbook_from_being_saved(string pane)
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.FreezePanes(1);
+        await using MemoryStream file = await DamageAsync(book, "xl/worksheets/sheet1.xml", xml => Regex.Replace(xml, "<pane [^>]*/>", pane));
+        Workbook opened = await OpenAsync(file);
+        opened.Sheets[0].View = opened.Sheets[0].View with { Zoom = 80 };
+
+        Worksheet saved = (await SaveAndReopenAsync(opened)).Sheets[0];
+
+        Assert.Equal((0, 0, 80), (saved.FrozenRows, saved.FrozenColumns, saved.View.Zoom));
+    }
+
+    [Fact]
+    public async Task Shared_strings_that_are_the_calculation_chain_too_are_kept()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["A2"] = "text";
+        await using MemoryStream file = await DamageAsync(book, "xl/_rels/workbook.xml.rels", xml => xml.Replace("</Relationships>", $"""<Relationship Id="rId99" Type="{Relationships}/calcChain" Target="sharedStrings.xml"/></Relationships>""", StringComparison.Ordinal));
+
+        Assert.Equal("text", (await SaveAndReopenAsync(await OpenAsync(file))).Sheets[0]["A2"].Value.ToString());
+    }
+
+    [Fact]
+    public async Task A_second_styles_relationship_to_nothing_does_not_cost_the_styles()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["A2"] = Cell.Of("bold").Bold();
+        await using MemoryStream file = await DamageAsync(book, "xl/_rels/workbook.xml.rels", xml => xml.Replace("</Relationships>", $"""<Relationship Id="rId99" Type="{Relationships}/styles" Target="gone.xml"/></Relationships>""", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+        opened.Sheets[0]["A3"] = Cell.Of("italic").Italic();
+        Worksheet saved = (await SaveAndReopenAsync(opened)).Sheets[0];
+
+        Assert.True(saved["A2"].Style.Bold);
+        Assert.True(saved["A3"].Style.Italic);
+    }
+
+    [Fact]
+    public async Task A_link_added_to_a_cell_that_has_one_in_the_file_takes_its_place()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddHyperlink("A1", Hyperlink.ToUrl("https://example.com/old"));
+        Workbook opened = await SaveAndReopenAsync(book);
+        opened.Sheets[0].AddHyperlink("A1", Hyperlink.ToUrl("https://example.com/new"));
+
+        Assert.Equal("https://example.com/new", Assert.Single(opened.Sheets[0].Hyperlinks).Url);
+        Assert.Equal("https://example.com/new", Assert.Single((await SaveAndReopenAsync(opened)).Sheets[0].Hyperlinks).Url);
+
+        // Taking it away does not bring the old one back.
+        Assert.True(opened.Sheets[0].RemoveHyperlink("A1").IsSuccess(out _, out _));
+        Assert.Empty(opened.Sheets[0].Hyperlinks);
+        Assert.Empty((await SaveAndReopenAsync(opened)).Sheets[0].Hyperlinks);
+    }
+
+    [Fact]
+    public async Task A_reply_on_another_cell_than_its_comment_goes_with_it()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet.AddComment("B2", new Comment("Ann", "A question") { Replies = [new CommentReply("Bo", "An answer")] });
+        await using MemoryStream file = await DamageAsync(book, "xl/threadedComments/threadedComment1.xml", xml => Regex.Replace(xml, "ref=\"B2\"([^>]*parentId)", "ref=\"F5\"$1"));
+        Workbook opened = await OpenAsync(file);
+        Assert.True(opened.Sheets[0].DeleteColumns(1).IsSuccess(out _, out _));
+        opened.Sheets[0].AddComment("D4", new Comment("Ann", "Another"));
+
+        Assert.Equal("D4", Assert.Single((await SaveAndReopenAsync(opened)).Sheets[0].Comments).Cell.ToString());
+    }
+
+    [Fact]
+    public async Task Rows_are_not_inserted_in_a_sheet_with_the_name_of_another()
+    {
+        Workbook book = OneSheet(out _);
+        Assert.True(book.AddSheet("Other").IsSuccess(out Worksheet? other));
+        other["A1"] = 2;
+        await using MemoryStream file = await DamageAsync(book, "xl/workbook.xml", xml => xml.Replace("\"Other\"", "\"Data\"", StringComparison.Ordinal));
+        Workbook opened = await OpenAsync(file);
+
+        Assert.True(opened.Sheets[1].InsertRows(0, 1).IsFailure(out string? error, out _));
+        Assert.Contains("two sheets with that name", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_table_two_sheets_point_to_moves_with_the_first()
+    {
+        Workbook book = OneSheet(out Worksheet sheet);
+        sheet["A1"] = "Name";
+        sheet["A2"] = "a";
+        Assert.True(sheet.AddTable(new Table("Names"), "A1:A2").IsSuccess(out _, out _));
+        Assert.True(book.AddSheet("Other").IsSuccess(out Worksheet? other));
+        other["A1"] = 2;
+        await using MemoryStream file = new();
+        await book.SaveAsync(file);
+        file.Position = 0;
+
+        await using (ZipArchive archive = new(file, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            await using StreamWriter writer = new(archive.CreateEntry("xl/worksheets/_rels/sheet2.xml.rels").Open());
+            await writer.WriteAsync($"""<Relationships xmlns="{PackageRelationships}"><Relationship Id="rId1" Type="{Relationships}/table" Target="../tables/table1.xml"/></Relationships>""");
+        }
+
+        file.Position = 0;
+        Workbook opened = await OpenAsync(file);
+        Assert.True(opened.Sheets[1].InsertRows(0, 5).IsSuccess(out _, out _));
+        string range = Assert.Single(opened.Tables).Range.ToString();
+
+        Assert.Equal("A1:A2", range);
+        Assert.Equal(range, Assert.Single((await SaveAndReopenAsync(opened)).Tables).Range.ToString());
+    }
+
+    /// <summary>Found by opening what was saved in Excel: LibreOffice 3.5 to 5.3 has no Default for rels in the content types.</summary>
+    [Fact]
+    public async Task A_relationships_part_that_is_added_has_a_content_type_when_the_file_has_no_default_for_it()
+    {
+        Workbook book = OneSheet(out _);
+        await using MemoryStream file = await DamageAsync(book, "[Content_Types].xml", xml => Regex.Replace(xml, "<Default Extension=\"rels\"[^>]*>", """<Override PartName="/_rels/.rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"""));
+        Workbook opened = await OpenAsync(file);
+        opened.Sheets[0].AddHyperlink("B1", Hyperlink.ToUrl("https://example.com/"));
+        await using MemoryStream saved = new();
+        await opened.SaveAsync(saved);
+        await using ZipArchive archive = new(saved, ZipArchiveMode.Read);
+        using StreamReader reader = new(archive.GetEntry("[Content_Types].xml")!.Open());
+
+        Assert.Single(Regex.Matches(await reader.ReadToEndAsync(), "<Default Extension=\"rels\""));
     }
 }

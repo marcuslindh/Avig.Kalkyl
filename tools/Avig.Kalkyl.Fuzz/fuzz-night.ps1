@@ -24,6 +24,8 @@ public static extern uint SetThreadExecutionState(uint flags);
 
 $weights = [ordered]@{
     "xlsx-part"     = 3
+    "xlsx-corrupt"  = 2
+    "xlsx-decay"    = 1
     "zip-raw"       = 2
     "formula"       = 2
     "formula-shift" = 1

@@ -1,7 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Xml;
+using System.Xml.Linq;
 using Avig.OpenXml;
 
 namespace Avig.Kalkyl.Reading;
@@ -73,6 +75,17 @@ internal static class XmlParts
     public static bool TryGetRelationshipId(XmlReader reader, [NotNullWhen(true)] out string? id)
     {
         return OpcXml.TryGetRelationshipId(reader, out id);
+    }
+
+    /// <summary>A whole number in an attribute; <paramref name="otherwise"/> when it is not there, or is something else in a damaged file (the cast to int? throws).</summary>
+    public static int Number(XAttribute? attribute, int otherwise)
+    {
+        if (int.TryParse(attribute?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) == true)
+        {
+            return number;
+        }
+
+        return otherwise;
     }
 
     /// <summary>The relationships in a .rels file: id to (type, target). External ones are left out.</summary>

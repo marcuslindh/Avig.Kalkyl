@@ -487,6 +487,12 @@ public sealed partial class Worksheet
     /// <summary>What on this sheet, or pointing to it, cannot follow the change yet; empty when nothing.</summary>
     private string Blocker()
     {
+        // What the file has is moved by the name of its sheet, so with two of one name the wrong things would move.
+        if (Workbook.Sheets.Count(sheet => string.Equals(sheet.Name, Name, StringComparison.OrdinalIgnoreCase)) > 1)
+        {
+            return "the file is damaged and has two sheets with that name";
+        }
+
         foreach (Worksheet sheet in Workbook.Sheets)
         {
             foreach (DrawingItem item in sheet.extras.Drawings.Where(item => item.Chart is not null))

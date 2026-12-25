@@ -18,6 +18,8 @@ internal static class Program
     private static readonly FuzzTarget[] Targets =
     [
         PackageTarget.Create(),
+        CorruptTarget.Create(),
+        DecayTarget.Create(),
         ZipTarget.Create(),
         EncryptedTarget.Create(),
         AttributeSweepTarget.Create(),
@@ -79,6 +81,18 @@ internal static class Program
         if (TryGetOption(args, "--write-corpus", out string? countText) == true)
         {
             return WriteCorpus(selected, int.Parse(countText, CultureInfo.InvariantCulture), seed);
+        }
+
+        if (HasFlag(args, "--undamaged") == true)
+        {
+            return await CorruptTarget.CheckUndamagedAsync();
+        }
+
+        if (TryGetOption(args, "--report", out string? fileCount) == true)
+        {
+            await DecayTarget.ReportAsync(int.Parse(fileCount, CultureInfo.InvariantCulture), seed);
+
+            return 0;
         }
 
         if (HasFlag(args, "--smoke") == true)
@@ -268,7 +282,7 @@ internal static class Program
     }
 
     /// <summary>The folder with the project file, so that findings and corpus land next to the code however the harness was started.</summary>
-    private static string ProjectDirectory()
+    internal static string ProjectDirectory()
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
 
@@ -320,6 +334,8 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("Usage: Avig.Kalkyl.Fuzz <target|all> [--smoke [--iter N] [--seed S] [--trace]] [--repro FILE [--dump DIR]] [--write-corpus N]");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-corrupt --undamaged        every real workbook without damage: run this first");
+        Console.WriteLine("       Avig.Kalkyl.Fuzz xlsx-decay --report FILES [--seed S]");
         Console.WriteLine();
         Console.WriteLine("Without --smoke the target runs under libFuzzer; start it with fuzz.ps1.");
         Console.WriteLine();

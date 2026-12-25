@@ -1686,6 +1686,9 @@ internal sealed record SheetSource(
     SheetVisibility Visibility,
     bool TabSelected)
 {
+    /// <summary>The names of the elements directly in the sheet part.</summary>
+    public IReadOnlySet<string> Elements { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
     /// <summary>The view read from the first sheetView and the tab colour from sheetPr.</summary>
     public SheetView View { get; init; } = SheetView.Default;
 

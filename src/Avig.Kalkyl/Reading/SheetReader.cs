@@ -47,6 +47,7 @@ public sealed class SheetReader
 
         int previousRow = -1;
         bool inSheetData = false;
+        bool rowsRead = false;
 
         while (await CellXml.ReadAsync(reader, context) == true)
         {
@@ -55,7 +56,9 @@ public sealed class SheetReader
             // the workbook is saved, and is not part of the sheet.
             if (reader.Depth == 1 && XmlParts.IsElement(reader, "sheetData") == true)
             {
-                inSheetData = reader.IsEmptyElement == false;
+                // A damaged file can have two; the first counts.
+                inSheetData = reader.IsEmptyElement == false && rowsRead == false;
+                rowsRead = true;
 
                 continue;
             }
@@ -105,9 +108,11 @@ public sealed class SheetReader
 
                 if (parsed.Cell.IsEmpty == false)
                 {
-                    cells.Add((parsed.Column, parsed.Cell));
                     lastColumn = Math.Max(lastColumn, parsed.Column);
                 }
+
+                // An empty cell too: of a cell that is there twice the last one counts, as in the document model.
+                cells.Add((parsed.Column, parsed.Cell));
 
                 continue;
             }
@@ -122,7 +127,10 @@ public sealed class SheetReader
 
         foreach ((int column, Cell cell) in cells)
         {
-            dense[column] = cell;
+            if (column <= lastColumn)
+            {
+                dense[column] = cell;
+            }
         }
 
         return new Row(rowIndex, dense);
