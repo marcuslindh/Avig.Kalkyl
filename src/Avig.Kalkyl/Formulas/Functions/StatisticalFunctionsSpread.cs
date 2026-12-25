@@ -190,7 +190,7 @@ internal static class StatisticalFunctionsSpread
 
         double count = numbers.Count;
 
-        if ((population == false && count < 3) || count < 1)
+        if (count < 3)
         {
             return Value.Div0;
         }

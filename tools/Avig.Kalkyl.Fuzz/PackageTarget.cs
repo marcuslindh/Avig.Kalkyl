@@ -136,7 +136,7 @@ internal static class PackageTarget
     ];
 
     /// <summary>Things that are easy to get wrong in a reader of spreadsheet XML.</summary>
-    private static readonly string[] Tokens =
+    internal static readonly string[] Tokens =
     [
         "<", ">", "\"", "/>", "</c>", "</row>", "&amp;", "&#0;", "&#x1F;", "&#xD800;", "&lt;", "&bogus;",
         "<!DOCTYPE x [<!ENTITY e \"eeeeeeeeee\">]>", "&e;", "<![CDATA[x]]>", "<!-- c -->", "<?pi x?>",
@@ -194,7 +194,7 @@ internal static class PackageTarget
         return new FuzzTarget("xlsx-part", "one part of a valid workbook replaced; read, recalculate, save, reopen", RunAsync, Generate);
     }
 
-    private static byte[] Generate(Random random)
+    internal static byte[] Generate(Random random)
     {
         int part = random.Next(Parts.Length);
 

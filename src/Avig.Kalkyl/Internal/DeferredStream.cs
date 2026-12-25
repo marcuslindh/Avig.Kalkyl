@@ -18,6 +18,9 @@ internal sealed class DeferredStream : Stream
         this.output = output;
     }
 
+    /// <summary>Whether a write to the output failed. What is in the output then is part of a file, and nothing can finish it.</summary>
+    public bool Broken { get; private set; }
+
     /// <summary>The package kept in memory, for encryption.</summary>
     public byte[] Kept => buffer.ToArray();
 
@@ -48,9 +51,11 @@ internal sealed class DeferredStream : Stream
 
         if (passThrough == true && buffer.Length > 0)
         {
+            Broken = true;
             buffer.Position = 0;
             buffer.CopyTo(output);
             buffer.SetLength(0);
+            Broken = false;
         }
     }
 
@@ -65,7 +70,9 @@ internal sealed class DeferredStream : Stream
 
         if (passThrough == true)
         {
+            Broken = true;
             output.Write(buffer);
+            Broken = false;
 
             return;
         }
@@ -79,7 +86,9 @@ internal sealed class DeferredStream : Stream
 
         if (passThrough == true)
         {
+            Broken = true;
             await output.WriteAsync(buffer, cancellationToken);
+            Broken = false;
 
             return;
         }

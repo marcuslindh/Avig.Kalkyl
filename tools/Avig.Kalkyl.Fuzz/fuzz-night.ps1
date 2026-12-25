@@ -5,7 +5,8 @@ param(
 
 # A night of coverage-guided fuzzing: every target in turn through fuzz.ps1, with the time split
 # by weight (the targets that read whole packages get the most), then corpus-check.ps1 over what
-# was found, each input in its own process. A log goes to findings/night-<date>.log.
+# was found, each input in its own process, and last what was saved and calculated is given to
+# Excel (check-in-excel.ps1 and compare-with-excel.ps1). A log goes to findings/night-<date>.log.
 # Needs libfuzzer-dotnet.exe in ~\bin or on PATH, and the sharpfuzz tool (see README.md).
 # attribute-sweep is left out: under libFuzzer it runs the same harness as xlsx-part.
 
@@ -26,6 +27,13 @@ $weights = [ordered]@{
     "xlsx-part"     = 3
     "xlsx-corrupt"  = 2
     "xlsx-decay"    = 1
+    "xlsx-edit"     = 3
+    "xlsx-variant"  = 1.5
+    "xlsx-broken"   = 0.5
+    "xlsx-cost"     = 1
+    "recalc"        = 2
+    "writers"       = 0.5
+    "encrypted"     = 0.5
     "zip-raw"       = 2
     "formula"       = 2
     "formula-shift" = 1
@@ -59,12 +67,28 @@ foreach ($target in $weights.Keys) {
 & (Join-Path $scriptDir "corpus-check.ps1") *>&1 | Out-File -FilePath $log -Append
 $checkFailed = $LASTEXITCODE -ne 0
 
+# Excel is the judge of what was saved and calculated. The seed is the date, so each night has other files and formulas.
+$seed = [int](Get-Date -Format "yyyyMMdd")
+$excelFailed = $false
+if (Test-Path "Registry::HKEY_CLASSES_ROOT\Excel.Application") {
+    "{0:HH:mm} saved files in Excel, seed {1}" -f (Get-Date), $seed | Tee-Object -FilePath $log -Append
+    & (Join-Path $scriptDir "check-in-excel.ps1") -Count 300 -Seed $seed *>&1 | Out-File -FilePath $log -Append
+    $excelFailed = $LASTEXITCODE -ne 0
+
+    # A few formulas in a hundred differ in ways that are known (README.md), so this is for reading and fails nothing.
+    "{0:HH:mm} formulas compared with Excel, seed {1}" -f (Get-Date), $seed | Tee-Object -FilePath $log -Append
+    & (Join-Path $scriptDir "compare-with-excel.ps1") -Count 2000 -Seed $seed *>&1 | Out-File -FilePath $log -Append
+}
+else {
+    "Excel is not installed: the saved files and the formulas are not checked with it." | Tee-Object -FilePath $log -Append
+}
+
 Write-Host ""
-if ($failed.Count -eq 0 -and -not $checkFailed) {
+if ($failed.Count -eq 0 -and -not $checkFailed -and -not $excelFailed) {
     Write-Host "Night done, nothing found. Log: $log" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "Findings in: $($failed -join ', '). corpus-check failed: $checkFailed. Log: $log" -ForegroundColor Red
+Write-Host "Findings in: $($failed -join ', '). corpus-check failed: $checkFailed. Excel failed: $excelFailed. Log: $log" -ForegroundColor Red
 Write-Host "Reproduce one with: dotnet run -c Release -- <target> --repro findings/<target>/<file>" -ForegroundColor Yellow
 exit 1

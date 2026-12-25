@@ -373,8 +373,10 @@ internal sealed class DrawingPackage
     /// before it is written (a chart's series formulas); <paramref name="copied"/> maps the parts copied
     /// so far to their copies. Returns the copy's path.
     /// </summary>
-    public async Task<string> CopyTreeAsync(ZipArchive original, string source, IReadOnlyDictionary<string, string> contentTypes, Action<string, XDocument> transform, Dictionary<string, string> copied, CancellationToken cancellationToken)
+    public async Task<string> CopyTreeAsync(ZipArchive original, string source, IReadOnlyDictionary<string, string> contentTypes, Action<string, XDocument> transform, Dictionary<string, string> copied, CancellationToken cancellationToken, IReadOnlyList<DrawingItem>? added = null)
     {
+        List<PartRelationship> addedRelationships = [];
+
         if (copied.TryGetValue(source, out string? done) == true)
         {
             return done;
@@ -402,7 +404,15 @@ internal sealed class DrawingPackage
             }
 
             transform(source, document);
-            await WritePartAsync(target, xml => document.SaveAsync(xml, cancellationToken), cancellationToken);
+
+            if (added is { Count: > 0 } && document.Root is XElement root)
+            {
+                addedRelationships = await WriteWithAddedAsync(original, source, target, root, added, cancellationToken);
+            }
+            else
+            {
+                await WritePartAsync(target, xml => document.SaveAsync(xml, cancellationToken), cancellationToken);
+            }
         }
         else
         {
@@ -421,6 +431,11 @@ internal sealed class DrawingPackage
 
         if (XmlParts.TryFindEntry(original, relsPath, out ZipArchiveEntry? relsEntry) == false)
         {
+            if (addedRelationships.Count > 0)
+            {
+                await WritePartAsync(Ooxml.RelationshipsPath(target), xml => DrawingXml.WriteRelationshipsAsync(xml, addedRelationships), cancellationToken);
+            }
+
             return target;
         }
 
@@ -439,6 +454,12 @@ internal sealed class DrawingPackage
                 continue;
             }
 
+            // A link to a place in the workbook (#'Data'!A1) is no part.
+            if (relative.StartsWith('#') == true)
+            {
+                continue;
+            }
+
             string resolved = Ooxml.ResolveTarget(source, relative);
             string child = resolved;
 
@@ -451,9 +472,69 @@ internal sealed class DrawingPackage
             relationship.SetAttributeValue("Target", "/" + child);
         }
 
-        await WritePartAsync(Ooxml.RelationshipsPath(target), xml => relationships.WriteToAsync(xml, cancellationToken), cancellationToken);
+        await WritePartAsync(Ooxml.RelationshipsPath(target), async xml =>
+        {
+            await xml.WriteStartDocumentAsync(true);
+            await xml.WriteStartElementAsync(null, "Relationships", Ooxml.PackageRelationshipsNamespace);
+
+            foreach (XElement relationship in relationships.Elements())
+            {
+                await relationship.WriteToAsync(xml, cancellationToken);
+            }
+
+            await DrawingXml.WriteRelationshipElementsAsync(xml, addedRelationships);
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndDocumentAsync();
+        }, cancellationToken);
 
         return target;
+    }
+
+    /// <summary>A copy of a drawing part with new anchors after its own; returns the relationships they need.</summary>
+    private async Task<List<PartRelationship>> WriteWithAddedAsync(ZipArchive original, string source, string target, XElement root, IReadOnlyList<DrawingItem> added, CancellationToken cancellationToken)
+    {
+        HashSet<string> usedIds = await ReadRelationshipIdsAsync(original, Ooxml.RelationshipsPath(source), cancellationToken);
+        await AddReferencedIdsAsync(original, source, usedIds, cancellationToken);
+        int lastShapeId = 1;
+
+        foreach (XAttribute id in root.Descendants().Where(element => element.Name.LocalName == "cNvPr").Attributes("id"))
+        {
+            if (int.TryParse(id.Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int number) == true)
+            {
+                lastShapeId = Math.Max(lastShapeId, number);
+            }
+        }
+
+        DrawingContext context = DrawingXml.NewContext(usedIds, lastShapeId + 1);
+
+        await WritePartAsync(target, async xml =>
+        {
+            await xml.WriteStartDocumentAsync(true);
+            await xml.WriteStartElementAsync(root.GetPrefixOfNamespace(root.Name.Namespace), root.Name.LocalName, root.Name.NamespaceName);
+
+            foreach (XAttribute attribute in root.Attributes())
+            {
+                string? prefix = root.GetPrefixOfNamespace(attribute.Name.Namespace);
+
+                if (attribute.IsNamespaceDeclaration == true && attribute.Name.LocalName == "xmlns")
+                {
+                    continue;
+                }
+
+                await xml.WriteAttributeStringAsync(prefix, attribute.Name.LocalName, attribute.Name.NamespaceName, attribute.Value);
+            }
+
+            foreach (XElement anchor in root.Elements())
+            {
+                await anchor.WriteToAsync(xml, cancellationToken);
+            }
+
+            await DrawingXml.WriteAnchorsAsync(xml, added, context);
+            await xml.WriteEndElementAsync();
+            await xml.WriteEndDocumentAsync();
+        }, cancellationToken);
+
+        return await WriteTargetsAsync(context, cancellationToken);
     }
 
     /// <summary>Writes a picture into xl/media and returns its path; its type goes into the defaults.</summary>
@@ -488,6 +569,12 @@ internal sealed class DrawingPackage
     public string UnusedTablePath()
     {
         return Unused("xl/tables/table", ".xml");
+    }
+
+    /// <summary>Names that parts written elsewhere have (the new tables), which a part written here must not get.</summary>
+    public void Reserve(IEnumerable<string> names)
+    {
+        paths.UnionWith(names);
     }
 
     private string Unused(string prefix, string suffix)

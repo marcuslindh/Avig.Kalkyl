@@ -624,8 +624,7 @@ internal sealed class StyleRegistry
     {
         await original.MoveToContentAsync();
         await xml.WriteStartDocumentAsync(true);
-        await xml.WriteStartElementAsync(original.Prefix, original.LocalName, original.NamespaceURI);
-        await xml.WriteAttributesAsync(original, true);
+        await RootXml.WriteStartAsync(xml, original);
         int next = 0;
         HashSet<string> copied = new(StringComparer.Ordinal);
 

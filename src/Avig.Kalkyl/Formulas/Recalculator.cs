@@ -29,7 +29,7 @@ internal sealed class Recalculator
         evaluator = new Evaluator(book, now) { CancellationToken = cancellationToken };
 
         evaluator.PendingCell = TryReadPending;
-        evaluator.SpillPending = TryCalculateAnchor;
+        evaluator.SpillPending = CalculateAnchor;
     }
 
     /// <summary>
@@ -49,7 +49,9 @@ internal sealed class Recalculator
 
             for (int pass = 1; pass < MaxSpillPasses && recalculator.spillsMoved == true; pass++)
             {
+                HashSet<(Worksheet Sheet, int Row, int Column)> known = recalculator.spillsInCircles;
                 recalculator = new Recalculator(book, now, cancellationToken);
+                recalculator.spillsInCircles.UnionWith(known);
                 report = recalculator.Run(RecalculationScope.All, cancellationToken);
             }
 
@@ -157,11 +159,39 @@ internal sealed class Recalculator
 
     private RecalculationReport Run(RecalculationScope scope, CancellationToken cancellationToken)
     {
+        if (book.EverythingChanged == true)
+        {
+            scope = RecalculationScope.All;
+        }
+
         Collect();
         Connect();
-        List<FormulaCell> affected = FindAffected(scope);
+        FindAffected(scope);
+
+        // In the order of the sheets, not in the order the changes led to them, so that a change gives what
+        // calculating everything gives.
+        List<FormulaCell> affected = [.. cells.Values.Where(cell => cell.Affected)];
         int calculated = 0;
         Queue<FormulaCell> ready = new();
+
+        List<List<FormulaCell>> circles = [];
+
+        if (book.Iteration is null)
+        {
+            circles = FindCircles(affected);
+        }
+
+        foreach (FormulaCell cell in affected)
+        {
+            if (book.Iteration is not null)
+            {
+                cell.Circular = cell.ReadsItself;
+            }
+            else if (spillsInCircles.Contains((cell.Sheet, cell.Row, cell.Column)) == true)
+            {
+                SetCircular(cell);
+            }
+        }
 
         foreach (FormulaCell cell in affected)
         {
@@ -173,30 +203,23 @@ internal sealed class Recalculator
             }
         }
 
-        while (ready.Count > 0)
+        CalculateReady(ready, cancellationToken);
+
+        // What the first of the circles needs is calculated now, so its cells can be: those that read themselves are 0,
+        // and what is outside the circle and depends on it follows, as in Excel.
+        foreach (List<FormulaCell> circle in circles)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            FormulaCell cell = ready.Dequeue();
+            CalculateCircle(circle);
 
-            if (cell.State != CellState.Done)
+            foreach (FormulaCell cell in circle)
             {
-                Calculate(cell);
-            }
-
-            foreach (FormulaCell dependent in cell.Dependents)
-            {
-                if (dependent.Affected == false || ReferenceEquals(dependent, cell) == true)
+                if (cell.Finished == false)
                 {
-                    continue;
-                }
-
-                dependent.Waiting--;
-
-                if (dependent.Waiting == 0)
-                {
-                    ready.Enqueue(dependent);
+                    Finish(cell, ready);
                 }
             }
+
+            CalculateReady(ready, cancellationToken);
         }
 
         if (book.Iteration is IterativeCalculation iteration)
@@ -230,8 +253,122 @@ internal sealed class Recalculator
         }
 
         book.ChangedCells.Clear();
+        book.EverythingChanged = false;
 
         return new RecalculationReport(calculated, circular.Distinct().ToList(), evaluator.UnknownFunctions.Order(StringComparer.Ordinal).ToList(), invalid);
+    }
+
+    private void CalculateReady(Queue<FormulaCell> ready, CancellationToken cancellationToken)
+    {
+        while (ready.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            FormulaCell cell = ready.Dequeue();
+
+            if (cell.Finished == true)
+            {
+                continue;
+            }
+
+            CalculateOne(cell);
+            Finish(cell, ready);
+        }
+    }
+
+    /// <summary>The formulas that only waited for this one are ready now.</summary>
+    private static void Finish(FormulaCell cell, Queue<FormulaCell> ready)
+    {
+        cell.Finished = true;
+
+        foreach (FormulaCell dependent in cell.Dependents)
+        {
+            if (dependent.Affected == false || ReferenceEquals(dependent, cell) == true)
+            {
+                continue;
+            }
+
+            dependent.Waiting--;
+
+            if (dependent.Waiting == 0)
+            {
+                ready.Enqueue(dependent);
+            }
+        }
+    }
+
+    /// <summary>Calculates a formula that is not calculated yet, on its own or with the circle it may be in.</summary>
+    private void CalculateOne(FormulaCell cell)
+    {
+        if (cell.State != CellState.NotStarted)
+        {
+            return;
+        }
+
+        if (cell.Circle is not null)
+        {
+            CalculateCircle(cell.Circle);
+
+            return;
+        }
+
+        CalculateAlone(cell);
+    }
+
+    private void CalculateAlone(FormulaCell cell)
+    {
+        calculating.Push(cell);
+        Calculate(cell);
+        calculating.Pop();
+
+        if (cell.Circular == true && book.Iteration is null)
+        {
+            SetCircular(cell);
+        }
+    }
+
+    /// <summary>
+    /// Formulas that refer to each other in a circle. Whether they also read each other in one depends on their values:
+    /// in =IF(A1>0, B1, 1) the reference to B1 may never be followed, and Excel then has no circle. So each is
+    /// calculated, always in the same order, and those found to read themselves are 0. Each calls the next, so a circle
+    /// too long for the stack is all 0.
+    /// </summary>
+    private void CalculateCircle(List<FormulaCell> circle)
+    {
+        foreach (FormulaCell cell in circle)
+        {
+            cell.Circle = null;
+        }
+
+        foreach (FormulaCell cell in circle)
+        {
+            if (cell.State != CellState.NotStarted)
+            {
+                continue;
+            }
+
+            if (circle.Count > MaxCircleDepth)
+            {
+                SetCircular(cell);
+            }
+            else
+            {
+                CalculateAlone(cell);
+            }
+        }
+    }
+
+    /// <summary>A cell being calculated is read: it and every formula on the way from it to the one that reads it are the circle.</summary>
+    private void MarkCircle(FormulaCell cell)
+    {
+        foreach (FormulaCell each in calculating)
+        {
+            each.Circular = true;
+
+            if (ReferenceEquals(each, cell) == true)
+            {
+                break;
+            }
+        }
     }
 
     private void Collect()
@@ -321,7 +458,8 @@ internal sealed class Recalculator
                 {
                     if (ReferenceEquals(precedent, cell) == true)
                     {
-                        cell.Circular = true;
+                        // Its own spilled cells it may read: they are blank to it, as in Excel.
+                        cell.ReadsItself = cell.ReadsItself || range.Contains(cell.Sheet, cell.Row, cell.Column);
 
                         continue;
                     }
@@ -443,9 +581,8 @@ internal sealed class Recalculator
         }
     }
 
-    private List<FormulaCell> FindAffected(RecalculationScope scope)
+    private void FindAffected(RecalculationScope scope)
     {
-        List<FormulaCell> affected = [];
         Queue<FormulaCell> pending = new();
 
         // With iterative calculation the circles are calculated in every recalculation, as in Excel.
@@ -487,7 +624,6 @@ internal sealed class Recalculator
         while (pending.Count > 0)
         {
             FormulaCell cell = pending.Dequeue();
-            affected.Add(cell);
 
             foreach (FormulaCell dependent in cell.Dependents)
             {
@@ -498,8 +634,140 @@ internal sealed class Recalculator
                 }
             }
         }
+    }
 
-        return affected;
+    /// <summary>A formula in a circular reference is 0 and spills nothing.</summary>
+    private void SetCircular(FormulaCell cell)
+    {
+        if (cell.Sheet.Spills.ContainsKey((cell.Row, cell.Column)) == true)
+        {
+            // Without its spilled cells there may be no circle, and it would spill again in the next pass, and so on.
+            Forget(cell, true);
+            spillsInCircles.Add((cell.Sheet, cell.Row, cell.Column));
+        }
+
+        cell.Circular = true;
+        cell.ArrayFormula = false;
+        cell.Result = Value.FromNumber(0);
+        cell.State = CellState.Done;
+    }
+
+    /// <summary>
+    /// The formulas that refer to themselves, directly or through others, but not those that only depend on such a
+    /// formula, circle by circle in dependency order. Tarjan's algorithm for strongly connected components, with a
+    /// stack of its own: a chain of formulas can be as long as a sheet.
+    /// </summary>
+    private static List<List<FormulaCell>> FindCircles(List<FormulaCell> affected)
+    {
+        List<List<FormulaCell>> circles = [];
+        Dictionary<FormulaCell, int> waiting = [];
+        Queue<FormulaCell> ready = new();
+
+        // What can be put in dependency order is in no circle, and that is nearly always everything.
+        foreach (FormulaCell cell in affected)
+        {
+            int count = cell.Precedents.Count(precedent => precedent.Affected == true);
+            waiting[cell] = count;
+
+            if (count == 0)
+            {
+                ready.Enqueue(cell);
+            }
+        }
+
+        while (ready.Count > 0)
+        {
+            foreach (FormulaCell dependent in ready.Dequeue().Dependents)
+            {
+                if (dependent.Affected == false)
+                {
+                    continue;
+                }
+
+                waiting[dependent]--;
+
+                if (waiting[dependent] == 0)
+                {
+                    ready.Enqueue(dependent);
+                }
+            }
+        }
+
+        Dictionary<FormulaCell, int> numbers = [];
+        Dictionary<FormulaCell, int> lowest = [];
+        HashSet<FormulaCell> open = [];
+        Stack<FormulaCell> component = new();
+        Stack<(FormulaCell Cell, int Next)> path = new();
+
+        foreach (FormulaCell start in affected)
+        {
+            if (waiting[start] == 0 || numbers.ContainsKey(start) == true)
+            {
+                continue;
+            }
+
+            path.Push((start, 0));
+
+            while (path.Count > 0)
+            {
+                (FormulaCell cell, int next) = path.Pop();
+
+                if (next == 0)
+                {
+                    numbers[cell] = numbers.Count;
+                    lowest[cell] = numbers[cell];
+                    component.Push(cell);
+                    open.Add(cell);
+                }
+                else if (open.Contains(cell.Dependents[next - 1]) == true)
+                {
+                    lowest[cell] = Math.Min(lowest[cell], lowest[cell.Dependents[next - 1]]);
+                }
+
+                if (next < cell.Dependents.Count)
+                {
+                    path.Push((cell, next + 1));
+                    FormulaCell dependent = cell.Dependents[next];
+
+                    if (numbers.ContainsKey(dependent) == false && waiting[dependent] > 0)
+                    {
+                        path.Push((dependent, 0));
+                    }
+
+                    continue;
+                }
+
+                if (lowest[cell] != numbers[cell])
+                {
+                    continue;
+                }
+
+                List<FormulaCell> members = [];
+
+                while (open.Contains(cell) == true)
+                {
+                    FormulaCell member = component.Pop();
+                    open.Remove(member);
+                    members.Add(member);
+                }
+
+                if (members.Count > 1)
+                {
+                    members.Sort((left, right) => (left.Sheet.Index, left.Row, left.Column).CompareTo((right.Sheet.Index, right.Row, right.Column)));
+                    circles.Add(members);
+
+                    foreach (FormulaCell member in members)
+                    {
+                        member.Circle = members;
+                    }
+                }
+            }
+        }
+
+        // A circle is found after those that depend on it.
+        circles.Reverse();
+
+        return circles;
     }
 
     /// <summary>The formulas in a circular reference and those that depend on one: what cannot be put in dependency order.</summary>
@@ -531,7 +799,7 @@ internal sealed class Recalculator
             }
         }
 
-        return [.. cells.Values.Where(cell => waiting[cell] > 0 || cell.Circular == true)];
+        return [.. cells.Values.Where(cell => waiting[cell] > 0 || cell.ReadsItself == true)];
     }
 
     /// <summary>The formulas whose arrays spill into a range: reading a spilled cell depends on its anchor.</summary>
@@ -624,7 +892,19 @@ internal sealed class Recalculator
             return evaluator.Dereference(raw, context);
         }
 
-        ValueArray array = evaluator.ToValueArray(raw);
+        ValueArray array;
+
+        try
+        {
+            array = evaluator.ToValueArray(raw);
+        }
+        catch (ArrayTooLargeException)
+        {
+            // A range alone in the cell becomes an array first here, where the evaluator no longer catches it.
+            Forget(cell, spilledBefore);
+
+            return Value.Num;
+        }
 
         if (array.Rows == 0 || array.Columns == 0)
         {
@@ -697,16 +977,33 @@ internal sealed class Recalculator
     }
 
     /// <summary>A cell of a spilled array is read: its anchor is calculated first if it is waiting.</summary>
-    private bool TryCalculateAnchor(Worksheet sheet, int row, int column)
+    private SpilledCell CalculateAnchor(Worksheet sheet, int row, int column)
     {
-        if (cells.TryGetValue((sheet, row, column), out FormulaCell? anchor) == false || anchor.Affected == false || anchor.State != CellState.NotStarted)
+        if (cells.TryGetValue((sheet, row, column), out FormulaCell? anchor) == false || anchor.Affected == false || anchor.State == CellState.Done)
         {
-            return false;
+            return SpilledCell.Stored;
         }
 
-        Calculate(anchor);
+        if (anchor.State == CellState.NotStarted)
+        {
+            CalculateOne(anchor);
 
-        return true;
+            return SpilledCell.ReadAgain;
+        }
+
+        if (calculating.TryPeek(out FormulaCell? reader) == true && ReferenceEquals(reader, anchor) == true)
+        {
+            return SpilledCell.Blank;
+        }
+
+        if (iterating == true)
+        {
+            return SpilledCell.Stored;
+        }
+
+        MarkCircle(anchor);
+
+        return SpilledCell.Blank;
     }
 
     /// <summary>A formula cell read during the recalculation: its new value, calculated now if needed.</summary>
@@ -735,13 +1032,13 @@ internal sealed class Recalculator
                     break;
                 }
 
-                cell.Circular = true;
+                MarkCircle(cell);
                 value = Value.FromNumber(0);
 
                 break;
 
             default:
-                Calculate(cell);
+                CalculateOne(cell);
                 value = cell.Result;
 
                 break;
@@ -749,6 +1046,15 @@ internal sealed class Recalculator
 
         return true;
     }
+
+    /// <summary>The longest circle that is calculated to see whether its formulas read each other; each call takes some of the stack.</summary>
+    private const int MaxCircleDepth = 100;
+
+    /// <summary>The formulas being calculated, each called for by the one below it.</summary>
+    private readonly Stack<FormulaCell> calculating = new();
+
+    /// <summary>The arrays that were in a circle through a cell they spilled into, kept from one pass to the next.</summary>
+    private readonly HashSet<(Worksheet Sheet, int Row, int Column)> spillsInCircles = [];
 
     /// <summary>Set while the formulas of circular references are calculated in rounds.</summary>
     private bool iterating;
@@ -778,7 +1084,7 @@ internal sealed class Recalculator
             foreach (FormulaCell cell in circle)
             {
                 Value before = cell.Result;
-                Calculate(cell);
+                CalculateAlone(cell);
                 change = Math.Max(change, Change(before, cell.Result));
             }
 
@@ -891,7 +1197,17 @@ internal sealed class Recalculator
 
         public bool Affected { get; set; }
 
+        /// <summary>Whether the formula was found to read itself, directly or through others.</summary>
         public bool Circular { get; set; }
+
+        /// <summary>Whether the formula refers to its own cell; whether it also reads it depends on the values.</summary>
+        public bool ReadsItself { get; set; }
+
+        /// <summary>The formulas this one refers to in a circle, itself included, until they are calculated; otherwise null.</summary>
+        public List<FormulaCell>? Circle { get; set; }
+
+        /// <summary>Whether the formulas that depend on this one have been told that it is calculated.</summary>
+        public bool Finished { get; set; }
 
         public int Waiting { get; set; }
 

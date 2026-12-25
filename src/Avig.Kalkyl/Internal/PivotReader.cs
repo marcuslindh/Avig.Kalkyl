@@ -376,7 +376,7 @@ internal static class PivotReader
             totalsRows = Math.Clamp(totals, 0, 1);
         }
 
-        List<string> columns = [.. table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn").Select(column => (string?)column.Attribute("name") ?? string.Empty)];
+        List<string> columns = [.. table.Elements().Where(element => element.Name.LocalName == "tableColumns").Elements().Where(element => element.Name.LocalName == "tableColumn").Select(column => CellText.Decode((string?)column.Attribute("name") ?? string.Empty))];
 
         foreach (string attribute in new[] { "displayName", "name" })
         {

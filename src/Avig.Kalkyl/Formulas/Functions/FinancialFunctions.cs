@@ -1096,6 +1096,12 @@ internal static class FinancialFunctions
 
         double growth = Math.Pow(1 + rate, periods);
 
+        if (double.IsPositiveInfinity(growth) == true)
+        {
+            // So many periods that only the interest is left to pay.
+            return -(rate * present) / (1 + (rate * timing));
+        }
+
         return -(rate * (future + (present * growth))) / ((1 + (rate * timing)) * (growth - 1));
     }
 

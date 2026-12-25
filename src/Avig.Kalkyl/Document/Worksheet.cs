@@ -40,6 +40,7 @@ public sealed partial class Worksheet
             frozenRows = source.FrozenRows;
             frozenColumns = source.FrozenColumns;
             autoFilter = source.AutoFilter;
+            FileFilterRange = source.FilterRange;
             visibility = source.Visibility;
             view = source.View;
             summaryRowsBelow = source.SummaryBelow;
@@ -90,7 +91,15 @@ public sealed partial class Worksheet
     }
 
     /// <summary>One past the last row that has a cell or row settings. 0 for an empty sheet.</summary>
-    public int RowCount => rowCount;
+    public int RowCount
+    {
+        get
+        {
+            rowCount = rows.UsedEnd(rowCount);
+
+            return rowCount;
+        }
+    }
 
     /// <summary>One past the last column that has a cell. 0 for an empty sheet.</summary>
     public int ColumnCount
@@ -147,6 +156,9 @@ public sealed partial class Worksheet
     public int FrozenColumns => frozenColumns;
 
     /// <summary>Filter buttons on the first row, covering every row and column the sheet has when it is saved.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// Turned on for a sheet with a table: a table has its own filter buttons, and Excel does not open a file where the two overlap.
+    /// </exception>
     public bool AutoFilter
     {
         get => autoFilter;
@@ -154,6 +166,12 @@ public sealed partial class Worksheet
         {
             if (autoFilter != value)
             {
+                if (value == true && CheckFilterCoversNoTable().IsFailure(out string? conflict, out _) == true)
+                {
+                    throw new InvalidOperationException(conflict);
+                }
+
+                ShowRowsOfFileFilter();
                 autoFilter = value;
                 FilterChanged = true;
                 Workbook.MarkChanged();
@@ -503,7 +521,13 @@ public sealed partial class Worksheet
     /// <summary>A cell that no longer holds its formula takes its spilled array with it.</summary>
     private void ForgetFormula(int row, int column)
     {
-        ClearSpill(row, column);
+        if (spills.ContainsKey((row, column)) == true)
+        {
+            // The cells it spilled into become empty, which what reads them must see.
+            Workbook.EverythingChanged = true;
+            ClearSpill(row, column);
+        }
+
         arrayFormulas.Remove((row, column));
     }
 
@@ -771,6 +795,12 @@ public sealed partial class Worksheet
 
     private void SetRowAttribute(int row, string name, string? value)
     {
+        // SUBTOTAL and AGGREGATE leave out hidden rows.
+        if (name == "hidden")
+        {
+            Workbook.EverythingChanged = true;
+        }
+
         RowEntry entry = GetRow(row);
         List<(string Prefix, string LocalName, string Namespace, string Value)> attributes = [.. entry.Attributes.Where(attribute => attribute.LocalName != name || attribute.Namespace.Length > 0)];
 
@@ -1273,6 +1303,7 @@ public sealed partial class Worksheet
 
         if (added.IsSuccess(out _, out _) == true)
         {
+            Workbook.EverythingChanged = true;
             Workbook.MarkChanged();
         }
 
@@ -1352,8 +1383,9 @@ public sealed partial class Worksheet
         {
             entry = new RowEntry(new CellRow());
             rows.Add(row, entry);
-            rowCount = Math.Max(rowCount, row + 1);
         }
+
+        rowCount = Math.Max(rowCount, row + 1);
 
         return entry;
     }

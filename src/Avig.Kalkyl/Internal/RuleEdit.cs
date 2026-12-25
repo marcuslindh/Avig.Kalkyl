@@ -107,6 +107,18 @@ internal sealed record RuleEdit(bool Validation, int Priority, string Ranges)
 
         if (NewRanges is not null)
         {
+            // A rule's formulas are written as for its first cell, and move with it, as in Excel. The rules that share the cells do too.
+            if (TryFirstCell(RangesOf(owner), out CellAddress old) == true && TryFirstCell(NewRanges, out CellAddress first) == true)
+            {
+                foreach (XElement formula in owner.Elements().Where(child => child.Name.LocalName == "cfRule").Elements().Where(child => child.Name.LocalName == "formula" || (child.Name.LocalName == "f" && child.Name.Namespace == Xm)))
+                {
+                    if (FormulaShifter.Shift(formula.Value, first.Row - old.Row, first.Column - old.Column).IsSuccess(out string? moved) == true)
+                    {
+                        formula.Value = moved;
+                    }
+                }
+            }
+
             SetRanges(owner, NewRanges);
         }
 
@@ -211,6 +223,20 @@ internal sealed record RuleEdit(bool Validation, int Priority, string Ranges)
     private static bool IsX14(XElement rule)
     {
         return rule.Name.NamespaceName.Contains("/office/spreadsheetml/2009/9/main", StringComparison.Ordinal) == true;
+    }
+
+    private static bool TryFirstCell(string? ranges, out CellAddress cell)
+    {
+        cell = default;
+
+        if (CellRange.TryParse((ranges ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(), out CellRange range) == false)
+        {
+            return false;
+        }
+
+        cell = range.First;
+
+        return true;
     }
 
     private static void SetRanges(XElement owner, string ranges)

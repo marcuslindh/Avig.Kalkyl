@@ -103,7 +103,7 @@ internal static class TextFunctions
         {
             foreach (Value item in ItemValues(call, index))
             {
-                Value text = Coerce.ToText(item);
+                Value text = Coerce.ToText(item, call.Conversion);
 
                 if (text.IsError == true)
                 {
@@ -124,7 +124,7 @@ internal static class TextFunctions
 
         foreach (Value item in ItemValues(call, 0))
         {
-            Value text = Coerce.ToText(item);
+            Value text = Coerce.ToText(item, call.Conversion);
 
             if (text.IsError == true)
             {
@@ -151,7 +151,7 @@ internal static class TextFunctions
         {
             foreach (Value item in ItemValues(call, index))
             {
-                Value text = Coerce.ToText(item);
+                Value text = Coerce.ToText(item, call.Conversion);
 
                 if (text.IsError == true)
                 {
@@ -372,7 +372,8 @@ internal static class TextFunctions
             return error;
         }
 
-        if (start < 1 || count < 0)
+        // Only REPLACE minds a position or a length no text can have; MID, LEFT and RIGHT take them.
+        if (start is < 1 or > short.MaxValue || count is < 0 or > short.MaxValue)
         {
             return Value.ValueError;
         }
@@ -536,7 +537,9 @@ internal static class TextFunctions
     /// <summary>NUMBERVALUE: spaces are ignored, group separators removed, trailing % each divide by 100; empty text is 0.</summary>
     private static Value NumberValue(FunctionCall call)
     {
-        if (call.TryText(0, out string text, out Value error) == false || call.TryText(1, ".", out string decimalText, out error) == false || call.TryText(2, ",", out string groupText, out error) == false)
+        NumberFormatInfo format = call.Conversion.Culture.NumberFormat;
+
+        if (call.TryText(0, out string text, out Value error) == false || call.TryText(1, format.NumberDecimalSeparator, out string decimalText, out error) == false || call.TryText(2, format.NumberGroupSeparator, out string groupText, out error) == false)
         {
             return error;
         }
@@ -699,10 +702,13 @@ internal static class TextFunctions
             return Value.ValueError;
         }
 
-        return Value.FromText(FormatFixed(number, decimals, noCommas == false));
+        return NumberInText(FormatFixed(number, decimals, noCommas == false, call.Conversion.Culture));
     }
 
-    /// <summary>DOLLAR: like FIXED with a $ sign; negative amounts in parentheses, as en-US shows them.</summary>
+    /// <summary>
+    /// DOLLAR: like FIXED with the currency of the workbook's culture, as Excel uses the computer's; where that is $,
+    /// negative amounts are in parentheses.
+    /// </summary>
     private static Value Dollar(FunctionCall call)
     {
         if (call.TryNumber(0, out double number, out Value error) == false || call.TryInteger(1, 2, out long decimals, out error) == false)
@@ -715,34 +721,97 @@ internal static class TextFunctions
             return Value.ValueError;
         }
 
-        string text = FormatFixed(Math.Abs(number), decimals, true);
+        CultureInfo culture = call.Conversion.Culture;
+        string text = FormatFixed(Math.Abs(number), decimals, true, culture);
+        bool negative = number < 0 && Numeric.Round(number, (int)Math.Max(decimals, -15)) != 0;
+        string symbol = culture.NumberFormat.CurrencySymbol;
 
-        if (number < 0 && Numeric.Round(number, (int)Math.Max(decimals, -15)) != 0)
+        if (symbol is "$" or "¤")
         {
-            return Value.FromText("($" + text + ")");
+            if (negative == true)
+            {
+                return NumberInText("($" + text + ")");
+            }
+
+            return NumberInText("$" + text);
         }
 
-        return Value.FromText("$" + text);
+        text = culture.NumberFormat.CurrencyPositivePattern switch
+        {
+            0 => symbol + text,
+            1 => text + symbol,
+            2 => symbol + " " + text,
+            _ => text + " " + symbol,
+        };
+
+        if (negative == true)
+        {
+            text = "-" + text;
+        }
+
+        return NumberInText(text);
     }
 
-    private static string FormatFixed(double number, long decimals, bool commas)
+    /// <summary>FIXED and DOLLAR give #VALUE! for a number of more than 255 characters.</summary>
+    private static Value NumberInText(string text)
+    {
+        if (text.Length > 255)
+        {
+            return Value.ValueError;
+        }
+
+        return Value.FromText(text);
+    }
+
+    /// <summary>A number with a fixed number of decimals. After fifteen digits come zeros, as Excel writes them.</summary>
+    private static string FormatFixed(double number, long decimals, bool commas, CultureInfo culture)
     {
         int digits = (int)Math.Max(decimals, -15);
         double rounded = Numeric.Round(number, digits);
-        string precision = Math.Max(0, digits).ToString(CultureInfo.InvariantCulture);
+        digits = Math.Max(0, digits);
 
-        if (rounded == 0)
+        // "1.23456789012345E+003": the digits, and where the decimal separator goes among them.
+        string scientific = Math.Abs(rounded).ToString("E14", CultureInfo.InvariantCulture);
+        string significant = string.Concat(scientific.AsSpan(0, 1), scientific.AsSpan(2, 14));
+        int whole = int.Parse(scientific.AsSpan(17), CultureInfo.InvariantCulture) + 1;
+        string before = "0";
+        string after = significant;
+
+        if (whole > 0)
         {
-            // No negative zero in the text.
-            rounded = 0;
+            before = significant.PadRight(whole, '0')[..whole];
+            after = significant[Math.Min(whole, significant.Length)..];
+        }
+        else
+        {
+            after = new string('0', -whole) + after;
         }
 
-        if (commas == true)
+        StringBuilder text = new();
+
+        // No negative zero in the text.
+        if (rounded < 0)
         {
-            return rounded.ToString("N" + precision, CultureInfo.InvariantCulture);
+            text.Append('-');
         }
 
-        return rounded.ToString("F" + precision, CultureInfo.InvariantCulture);
+        for (int index = 0; index < before.Length; index++)
+        {
+            if (commas == true && index > 0 && (before.Length - index) % 3 == 0)
+            {
+                // Excel writes an ordinary space where the culture has one that does not break.
+                text.Append(culture.NumberFormat.NumberGroupSeparator.Replace('\u00A0', ' ').Replace('\u202F', ' '));
+            }
+
+            text.Append(before[index]);
+        }
+
+        if (digits > 0)
+        {
+            text.Append(culture.NumberFormat.NumberDecimalSeparator).Append(after.PadRight(digits, '0').AsSpan(0, digits));
+        }
+
+        return text.ToString();
     }
 
     private static Value TextOnly(FunctionCall call)
@@ -773,7 +842,7 @@ internal static class TextFunctions
 
         foreach (Value item in ItemValues(call, 1))
         {
-            Value delimiter = Coerce.ToText(item);
+            Value delimiter = Coerce.ToText(item, call.Conversion);
 
             if (delimiter.IsError == true)
             {
@@ -984,7 +1053,7 @@ internal static class TextFunctions
 
         foreach (Value item in ItemValues(call, index))
         {
-            Value delimiter = Coerce.ToText(item);
+            Value delimiter = Coerce.ToText(item, call.Conversion);
 
             if (delimiter.IsError == true)
             {
@@ -1084,7 +1153,7 @@ internal static class TextFunctions
             return Result("\"" + value.Text!.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"");
         }
 
-        return Value.FromText(value.ToString());
+        return Value.FromText(Coerce.NumberText(value, call.Conversion));
     }
 
     /// <summary>
@@ -1104,7 +1173,16 @@ internal static class TextFunctions
             return Value.ValueError;
         }
 
-        System.Text.StringBuilder text = new();
+        // Where the decimal separator is a comma, the columns of an array are separated by \, as Excel does.
+        CultureInfo culture = call.Conversion.Culture;
+        string columns = ",";
+
+        if (culture.NumberFormat.NumberDecimalSeparator == ",")
+        {
+            columns = "\\";
+        }
+
+        StringBuilder text = new();
 
         if (format == 1)
         {
@@ -1123,11 +1201,11 @@ internal static class TextFunctions
                     }
                     else if (format == 1)
                     {
-                        text.Append(',');
+                        text.Append(columns);
                     }
                     else
                     {
-                        text.Append(", ");
+                        text.Append(culture.TextInfo.ListSeparator).Append(' ');
                     }
                 }
 
@@ -1140,7 +1218,7 @@ internal static class TextFunctions
                 }
                 else
                 {
-                    text.Append(item.ToString());
+                    text.Append(Coerce.NumberText(item, call.Conversion));
                 }
 
                 if (text.Length > MaxLength)

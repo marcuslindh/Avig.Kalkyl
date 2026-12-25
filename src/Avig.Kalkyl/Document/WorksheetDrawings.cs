@@ -149,7 +149,7 @@ public sealed partial class Worksheet
 
     private void EditFileDrawing(string name, CellRange? area)
     {
-        if (Source is not null)
+        if (Source is not null || CopiedSourcePath is not null)
         {
             Workbook.StructureChanges.Add((this, new FormulaMover.Change(Name, true, 0, 0) { DrawingEdit = (name, area) }));
         }
@@ -262,13 +262,13 @@ public sealed partial class Worksheet
         drawing = null;
         path = string.Empty;
 
-        if (Source is null || Workbook.Package is not byte[] package)
+        if ((Source?.Path ?? CopiedSourcePath) is not string sheetPath || Workbook.Package is not byte[] package)
         {
             return false;
         }
 
         using ZipArchive archive = new(new MemoryStream(package, false), ZipArchiveMode.Read);
-        string relsPath = Ooxml.RelationshipsPath(Source.Path);
+        string relsPath = Ooxml.RelationshipsPath(sheetPath);
 
         if (XmlParts.TryFindEntry(archive, relsPath, out ZipArchiveEntry? rels) == false)
         {
@@ -302,7 +302,7 @@ public sealed partial class Worksheet
 
             string? target = targets.Values.FirstOrDefault(value => value is not null);
 
-            if (target is null || XmlParts.TryFindEntry(archive, Ooxml.ResolveTarget(Source.Path, target), out ZipArchiveEntry? entry) == false)
+            if (target is null || XmlParts.TryFindEntry(archive, Ooxml.ResolveTarget(sheetPath, target), out ZipArchiveEntry? entry) == false)
             {
                 return false;
             }
@@ -311,7 +311,7 @@ public sealed partial class Worksheet
             using Stream part = entry.Open();
             using XmlReader reader = XmlParts.CreateReader(part);
             drawing = XElement.Load(reader);
-            StructureXml.MoveDrawing(drawing, Name, Workbook.CurrentStructureChanges());
+            MoveFileDrawing(drawing);
 
             return true;
         }

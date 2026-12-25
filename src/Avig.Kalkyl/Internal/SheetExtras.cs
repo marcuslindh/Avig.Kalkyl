@@ -269,7 +269,7 @@ internal sealed class SheetExtras
     }
 
     /// <summary>Takes everything another sheet's extras hold, for a copy of the sheet: the items are immutable, the sparkline groups are copied.</summary>
-    public void CopyFrom(SheetExtras other)
+    public void CopyFrom(SheetExtras other, string from, string to)
     {
         conditionalFormats.AddRange(other.conditionalFormats);
         validations.AddRange(other.validations);
@@ -277,7 +277,9 @@ internal sealed class SheetExtras
         hyperlinks.AddRange(other.hyperlinks);
         notes.AddRange(other.notes);
         comments.AddRange(other.comments.Select(item => item with { Id = Guid.NewGuid() }));
-        sparklines.AddRange(other.sparklines.Select(group => group with { Items = [.. group.Items] }));
+
+        // The copy's sparklines show the copy's cells, as in Excel.
+        sparklines.AddRange(other.sparklines.Select(group => group with { Items = [.. group.Items.Select(item => (SheetNames.Rename(item.Data, from, to), item.Cell))] }));
     }
 
     /// <summary>
@@ -291,6 +293,13 @@ internal sealed class SheetExtras
         for (int index = conditionalFormats.Count - 1; index >= 0; index--)
         {
             (CellRange range, ConditionalFormat format) = conditionalFormats[index];
+            CellAddress first = range.First;
+            CellAddress left = first;
+
+            if (cellsToo == true)
+            {
+                left = FormulaMover.FirstLeft(range, change);
+            }
 
             if (cellsToo == true && FormulaMover.TryMoveRange(range, change, out range) == false)
             {
@@ -301,7 +310,7 @@ internal sealed class SheetExtras
 
             if (format.Arguments.Count > 0)
             {
-                format = format.WithArguments([.. format.Arguments.Select(argument => FormulaMover.Move(argument, ownSheet, change))]);
+                format = format.WithArguments([.. format.Arguments.Select(argument => FormulaMover.Move(FormulaMover.Rewritten(argument, first, left), ownSheet, change))]);
             }
 
             conditionalFormats[index] = (range, format);
@@ -310,6 +319,13 @@ internal sealed class SheetExtras
         for (int index = validations.Count - 1; index >= 0; index--)
         {
             (CellRange range, DataValidation rule) = validations[index];
+            CellAddress first = range.First;
+            CellAddress left = first;
+
+            if (cellsToo == true)
+            {
+                left = FormulaMover.FirstLeft(range, change);
+            }
 
             if (cellsToo == true && FormulaMover.TryMoveRange(range, change, out range) == false)
             {
@@ -318,7 +334,7 @@ internal sealed class SheetExtras
                 continue;
             }
 
-            validations[index] = (range, rule.WithFormulas(formula => FormulaMover.Move(formula, ownSheet, change)));
+            validations[index] = (range, rule.WithFormulas(formula => FormulaMover.Move(FormulaMover.Rewritten(formula, first, left), ownSheet, change)));
         }
 
         foreach (SparklineGroupModel group in sparklines)
@@ -369,6 +385,14 @@ internal sealed class SheetExtras
 
             if (anchor.Area is CellRange area && FormulaMover.TryMoveRange(area, change, out CellRange moved) == true)
             {
+                // A picture, chart or slicer moves with its first cell and keeps its size, as it is written (editAs="oneCell") and as Excel has it.
+                if (drawings[index].Picture is not null || drawings[index].Chart is not null || drawings[index].Slicer is not null)
+                {
+                    int lastRow = Math.Min(moved.First.Row + area.RowCount, CellAddress.MaxRows) - 1;
+                    int lastColumn = Math.Min(moved.First.Column + area.ColumnCount, CellAddress.MaxColumns) - 1;
+                    moved = new CellRange(moved.First, new CellAddress(lastRow, lastColumn));
+                }
+
                 drawings[index] = drawings[index] with { Anchor = anchor with { From = moved.First, Area = moved } };
             }
             else if (anchor.Area is null && FormulaMover.TryMoveCell(anchor.From, change, out CellAddress from) == true)

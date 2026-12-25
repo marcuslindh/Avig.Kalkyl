@@ -345,6 +345,32 @@ internal static class DocumentSaver
         }
     }
 
+    /// <summary>Finds the formulas put in since the last recalculation that work on arrays, which are otherwise only known when they are calculated.</summary>
+    private static void MarkUncalculatedArrays(Workbook book)
+    {
+        Formulas.ArrayFormulaCheck? check = null;
+        IEnumerable<(Worksheet Sheet, int Row, int Column)> cells = book.ChangedCells;
+
+        // A formula that was moved, or copied with its sheet, before it was calculated is not among the changed cells.
+        if (book.EverythingChanged == true)
+        {
+            cells = book.Sheets.SelectMany(sheet => sheet.RowEntries.SelectMany(row => row.Value.Cells.Select(cell => (sheet, row.Key, cell.Key))));
+        }
+
+        foreach ((Worksheet sheet, int row, int column) in cells)
+        {
+            if (sheet.TryGetEntry(row, column, out CellEntry? entry) == true && entry.Cell.Dynamic == true && entry.Cell.Formula is string formula && sheet.IsArrayFormula(row, column) == false && book.Sheets.Contains(sheet) == true)
+            {
+                check ??= new Formulas.ArrayFormulaCheck(book, null, CancellationToken.None);
+
+                if (check.WorksOnArrays(formula, sheet, row, column) == true)
+                {
+                    sheet.SetArrayFormula(row, column, true);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Which cm value marks a dynamic array formula in the saved file, and whether the package
     /// writes the metadata part for it. A file that has a metadata part keeps it: its own
@@ -353,6 +379,7 @@ internal static class DocumentSaver
     private static bool ChooseArrayMetadata(Workbook book)
     {
         book.ArrayMetadataIndex = 0;
+        MarkUncalculatedArrays(book);
 
         if (book.Sheets.Any(sheet => sheet.HasArrayFormulas) == false)
         {
@@ -363,7 +390,11 @@ internal static class DocumentSaver
         {
             book.ArrayMetadataIndex = book.DynamicArrayIndexes.DefaultIfEmpty(0).Min();
 
-            return false;
+            // A part with only the pictures in cells is written again, with the entry for dynamic arrays.
+            if (book.ArrayMetadataIndex > 0 || book.FilePictures is not { OnlyPictures: true })
+            {
+                return false;
+            }
         }
 
         book.ArrayMetadataIndex = DynamicArrayMetadata.WrittenIndex;
@@ -389,6 +420,7 @@ internal static class DocumentSaver
         DrawingPackage drawings = new(archive, []);
         PivotPackage pivots = new(archive, []);
         await pivots.WriteAsync(book, styles, sheet => sheet.Index + 1, cancellationToken);
+        drawings.Reserve(pivots.Paths);
 
         foreach (Worksheet sheet in sheets)
         {
@@ -498,7 +530,7 @@ internal static class DocumentSaver
         HashSet<string> droppedRichIds = new(StringComparer.Ordinal);
         bool rewritesRich = false;
 
-        if (cellPictures is null && book.FilePictures is { OnlyPictures: true } filePictures && book.Sheets.Any(sheet => sheet.HasNewCellPictures) == true)
+        if (cellPictures is null && book.FilePictures is { OnlyPictures: true } filePictures && (addMetadata == true || book.Sheets.Any(sheet => sheet.HasNewCellPictures) == true))
         {
             cellPictures = new CellPictureTable();
             rewritesRich = true;
@@ -529,6 +561,7 @@ internal static class DocumentSaver
         int[] nextTableId = [Math.Max(book.Pivots.Loaded.MaxTableId, book.TableList.Created.Select(table => table.Id).DefaultIfEmpty(0).Max()) + 1];
         PivotPackage pivots = new(archive, partPaths);
         await pivots.WriteAsync(book, styles, sheet => sheetIds[sheet], cancellationToken, original);
+        drawings.Reserve(pivots.Paths);
         written.UnionWith(pivots.ReplacedPaths);
 
         foreach (Worksheet sheet in book.Sheets)
@@ -894,14 +927,8 @@ internal static class DocumentSaver
             rels = await XElement.LoadAsync(reader, LoadOptions.None, cancellationToken);
         }
 
-        Workbook book = sheet.Workbook;
-        Worksheet? from = book.Sheets.FirstOrDefault(candidate => string.Equals(candidate.Source?.Path, source, StringComparison.OrdinalIgnoreCase) == true);
         Dictionary<string, string> copied = new(StringComparer.OrdinalIgnoreCase);
         string drawingSource = string.Empty;
-
-        // The rows and columns changed before the copy (the source's state it copied), and after (the copy's own), with the sheets' names now.
-        List<Formulas.FormulaMover.Change> before = [.. book.StructureChanges.Take(sheet.CopiedAt.Changes).Where(pair => book.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
-        List<Formulas.FormulaMover.Change> after = [.. book.StructureChanges.Skip(sheet.CopiedAt.Changes).Where(pair => book.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
 
         // A chart's series that pointed at the sheet point at the copy, as Excel copies them; the
         // drawing's anchors and the series follow the rows and columns changed before and after.
@@ -914,35 +941,11 @@ internal static class DocumentSaver
 
             if (string.Equals(path, drawingSource, StringComparison.OrdinalIgnoreCase) == true)
             {
-                StructureXml.MoveDrawing(document.Root, from?.Name ?? sheet.Name, before);
-                StructureXml.MoveDrawing(document.Root, sheet.Name, after);
-
-                return;
+                sheet.MoveFileDrawing(document.Root);
             }
-
-            if (path.StartsWith("xl/charts/chart", StringComparison.OrdinalIgnoreCase) == false)
+            else if (document.Root.Name.LocalName == "chartSpace")
             {
-                return;
-            }
-
-            // The chart as it was when the sheet was copied: with the changes made to it before.
-            foreach (XElement formula in document.Root.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false))
-            {
-                formula.Value = book.ApplySheetNameChanges(formula.Value);
-            }
-
-            StructureXml.MoveChart(document.Root, before, path);
-
-            foreach (XElement formula in document.Root.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false))
-            {
-                string value = formula.Value;
-
-                if (from is not null)
-                {
-                    value = Formulas.SheetNames.Rename(value, from.Name, sheet.Name);
-                }
-
-                formula.Value = StructureXml.MoveFormula(value, null, after);
+                sheet.MoveFileChart(document.Root, path);
             }
         }
 
@@ -970,8 +973,14 @@ internal static class DocumentSaver
 
             if (type.EndsWith("/drawing", StringComparison.Ordinal) == true)
             {
+                // Without the part there is nothing to copy, and what was added gets a drawing of its own.
+                if (XmlParts.TryFindEntry(original, resolved, out _) == false)
+                {
+                    continue;
+                }
+
                 drawingSource = resolved;
-                string drawing = await drawings.CopyTreeAsync(original, resolved, contentTypes, Transform, copied, cancellationToken);
+                string drawing = await drawings.CopyTreeAsync(original, resolved, contentTypes, Transform, copied, cancellationToken, sheet.Extras.Drawings);
                 relationships.Add(new PartRelationship(newId, type, "/" + drawing));
                 ids[id] = newId;
             }
@@ -1021,7 +1030,8 @@ internal static class DocumentSaver
         List<PartRelationship> relationships = [.. copied ?? []];
         string? drawingId = null;
 
-        if (sheet.Extras.Drawings.Count > 0)
+        // What was added to a copy of a sheet with a drawing is in the copy of that drawing.
+        if (sheet.Extras.Drawings.Count > 0 && relationships.Exists(relationship => relationship.Type.EndsWith("/drawing", StringComparison.Ordinal) == true) == false)
         {
             string drawingPath = await drawings.WriteDrawingAsync(sheet.Extras.Drawings, cancellationToken);
             drawingId = "rId1";
@@ -1318,7 +1328,18 @@ internal static class DocumentSaver
 
         // A copy of an opened sheet writes the parts of the file's sheet it took as they are, in their
         // places, pointing at the copies of the drawing, tables and links its .rels has.
-        List<XElement> copied = CopiedElementsOf(sheet);
+        List<XElement> copied = sheet.CopiedElementsNow();
+
+        // A table taken away from the copy, or a part the file does not have, is not pointed at.
+        foreach (XElement element in copied.Where(element => element.Name.LocalName is "drawing" or "tableParts").ToList())
+        {
+            element.Elements().Where(part => PointsAtCopy(part, copiedIds) == false).Remove();
+
+            if (element.HasElements == false && (element.Name.LocalName == "tableParts" || PointsAtCopy(element, copiedIds) == false))
+            {
+                copied.Remove(element);
+            }
+        }
 
         foreach (XAttribute attribute in copied.SelectMany(element => element.DescendantsAndSelf()).SelectMany(element => element.Attributes()).Where(attribute => attribute.Name.LocalName == "id" && attribute.Name.Namespace == Ooxml.RelationshipsNamespace))
         {
@@ -1347,7 +1368,16 @@ internal static class DocumentSaver
 
         await WriteCopiedAsync("protectedRanges");
 
-        if (TryGetFilterEnd(sheet, out CellAddress end) == true)
+        if (sheet.HasCopiedFilter == true)
+        {
+            if (sheet.FileFilterCleared == true)
+            {
+                copied.Where(element => element.Name.LocalName == "autoFilter").Elements().Where(child => child.Name.LocalName == "filterColumn").Remove();
+            }
+
+            await WriteCopiedAsync("autoFilter");
+        }
+        else if (TryGetFilterEnd(sheet, out CellAddress end) == true)
         {
             await SheetXml.WriteAutoFilterAsync(xml, end, sheet.FilterColumns);
         }
@@ -1445,33 +1475,12 @@ internal static class DocumentSaver
         await xml.WriteEndDocumentAsync();
     }
 
-    /// <summary>The parts of the file's sheet a copy took, with the sheet renames and the row and column changes made since the copy.</summary>
-    private static List<XElement> CopiedElementsOf(Worksheet sheet)
+    /// <summary>Whether an element that names a relationship (drawing, tablePart) names one the copy's .rels has.</summary>
+    private static bool PointsAtCopy(XElement element, Dictionary<string, string>? copiedIds)
     {
-        Workbook book = sheet.Workbook;
-        List<Formulas.FormulaMover.Change> moves = [.. book.StructureChanges.Skip(sheet.CopiedAt.Changes).Where(pair => book.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
-        List<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames = [.. book.SheetNameChanges.Skip(sheet.CopiedAt.Renames)];
-        List<XElement> elements = [];
+        string id = element.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "id" && attribute.Name.Namespace == Ooxml.RelationshipsNamespace)?.Value ?? string.Empty;
 
-        foreach (XElement original in sheet.CopiedElements)
-        {
-            XElement element = new(original);
-
-            foreach (XElement formula in element.DescendantsAndSelf().Where(item => item.Name.LocalName is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false).ToList())
-            {
-                foreach ((string oldName, string? newName, IReadOnlyList<string> order) in renames)
-                {
-                    formula.Value = Formulas.SheetNames.Rename(formula.Value, oldName, newName, order);
-                }
-            }
-
-            if (StructureXml.MoveSheetElement(element, sheet.Name, moves) == true)
-            {
-                elements.Add(element);
-            }
-        }
-
-        return elements;
+        return copiedIds is not null && copiedIds.ContainsKey(id) == true;
     }
 
     /// <summary>The names local to the sheets copied from an opened file's, as definedName elements with the copy's position.</summary>
@@ -1517,8 +1526,7 @@ internal static class DocumentSaver
         using XmlReader reader = XmlParts.CreateReader(stream);
         await reader.MoveToContentAsync();
         await xml.WriteStartDocumentAsync(true);
-        await xml.WriteStartElementAsync(reader.Prefix, reader.LocalName, reader.NamespaceURI);
-        await xml.WriteAttributesAsync(reader, true);
+        await RootXml.WriteStartAsync(xml, reader);
 
         // Elements to write in place of the original ones (or insert where they belong when the
         // original has none), keyed by element name. dimension is dropped: it is optional and
@@ -1766,11 +1774,18 @@ internal static class DocumentSaver
                 bool renames = sheet.Workbook.SheetNameChanges.Count > 0 && name is "conditionalFormatting" or "dataValidations" or "extLst";
 
                 // Rows and columns inserted or deleted move what the file keeps of its own over cells.
-                bool moved = moves.Count > 0 && name is "conditionalFormatting" or "dataValidations" or "hyperlinks" or "extLst" or "protectedRanges" or "ignoredErrors";
+                bool moved = moves.Count > 0 && name is "conditionalFormatting" or "dataValidations" or "hyperlinks" or "extLst" or "protectedRanges" or "ignoredErrors" or "autoFilter";
+                bool cleared = name == "autoFilter" && sheet.FileFilterCleared == true;
 
-                if (removal.IsActive == true || renames == true || moved == true)
+                if (removal.IsActive == true || renames == true || moved == true || cleared == true)
                 {
                     XElement element = (XElement)await XNode.ReadFromAsync(reader, cancellationToken);
+
+                    if (cleared == true)
+                    {
+                        element.Elements().Where(child => child.Name.LocalName == "filterColumn").Remove();
+                    }
+
                     RenameSheetsIn(element, sheet.Workbook);
 
                     if (StructureXml.MoveSheetElement(element, sheet.Name, moves) == false)
@@ -2049,8 +2064,7 @@ internal static class DocumentSaver
         }
 
         await xml.WriteStartDocumentAsync(true);
-        await xml.WriteStartElementAsync(reader.Prefix, reader.LocalName, reader.NamespaceURI);
-        await xml.WriteAttributesAsync(reader, true);
+        await RootXml.WriteStartAsync(xml, reader);
         Dictionary<string, Func<Task>> pending = new(StringComparer.Ordinal)
         {
             ["sheets"] = () => WriteSheetListAsync(xml, sheetList, added, relationshipsNamespace),
@@ -2626,7 +2640,11 @@ internal static class DocumentSaver
             int position = sheetList.WrittenIndexOf(sheet);
             bool needsName = all == true || sheet.FilterChanged == true || sheet.Source is null || present?.Contains(position) == false;
 
-            if (needsName == true && sheet.AutoFilter == true && TryGetFilterEnd(sheet, out CellAddress end) == true)
+            if (needsName == true && sheet.HasCopiedFilter == true && sheet.FileFilterRange is CellRange filtered)
+            {
+                filters.Add((position, "'" + sheet.Name.Replace("'", "''", StringComparison.Ordinal) + "'!$" + CellAddress.ColumnName(filtered.First.Column) + "$" + SheetXml.Text(filtered.First.Row + 1) + ":$" + CellAddress.ColumnName(filtered.Last.Column) + "$" + SheetXml.Text(filtered.Last.Row + 1)));
+            }
+            else if (needsName == true && sheet.AutoFilter == true && TryGetFilterEnd(sheet, out CellAddress end) == true)
             {
                 filters.Add((position, "'" + sheet.Name.Replace("'", "''", StringComparison.Ordinal) + "'!$A$1:$" + CellAddress.ColumnName(end.Column) + "$" + SheetXml.Text(end.Row + 1)));
             }

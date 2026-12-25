@@ -96,6 +96,36 @@ internal sealed class RowTable : IEnumerable<KeyValuePair<int, RowEntry>>
         }
     }
 
+    /// <summary>One past the last row before <paramref name="end"/> that has a cell or settings; 0 when none has. A row whose cells were cleared, or that was shown again, is still in the table.</summary>
+    public int UsedEnd(int end)
+    {
+        if (end > 0 && TryGetValue(end - 1, out RowEntry? last) == true && (last.Cells.Count > 0 || last.Attributes.Count > 0))
+        {
+            return end;
+        }
+
+        int index = order.BinarySearch(end - 1);
+
+        if (index < 0)
+        {
+            index = ~index - 1;
+        }
+
+        while (index >= 0)
+        {
+            RowEntry entry = slots[order[index]]!;
+
+            if (entry.Cells.Count > 0 || entry.Attributes.Count > 0)
+            {
+                return order[index] + 1;
+            }
+
+            index--;
+        }
+
+        return 0;
+    }
+
     /// <summary>How many rows there are from <paramref name="firstRow"/> to <paramref name="lastRow"/>.</summary>
     public int CountBetween(int firstRow, int lastRow)
     {

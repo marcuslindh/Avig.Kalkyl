@@ -280,6 +280,35 @@ internal static class FormulaMover
         return true;
     }
 
+    /// <summary>The first cell of a range that a deletion leaves, where it is before the deletion.</summary>
+    public static CellAddress FirstLeft(CellRange range, Change change)
+    {
+        int row = range.First.Row;
+        int column = range.First.Column;
+
+        if (change.Count < 0 && change.Rows == true && row >= change.At && row < change.At - change.Count)
+        {
+            row = Math.Min(change.At - change.Count, range.Last.Row);
+        }
+        else if (change.Count < 0 && change.Rows == false && column >= change.At && column < change.At - change.Count)
+        {
+            column = Math.Min(change.At - change.Count, range.Last.Column);
+        }
+
+        return new CellAddress(row, column);
+    }
+
+    /// <summary>A formula written for one cell, written for another: its relative references are as far from it.</summary>
+    public static string Rewritten(string formula, CellAddress from, CellAddress to)
+    {
+        if (from == to || FormulaShifter.Shift(formula, to.Row - from.Row, to.Column - from.Column).IsSuccess(out string? shifted) == false)
+        {
+            return formula;
+        }
+
+        return shifted;
+    }
+
     /// <summary>A single row (or column) index after the change, or false when it is deleted or pushed off the sheet.</summary>
     public static bool TryMoveIndex(int index, Change change, out int moved)
     {

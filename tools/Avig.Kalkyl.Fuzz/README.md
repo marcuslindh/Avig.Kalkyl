@@ -1,7 +1,8 @@
 # Avig.Kalkyl.Fuzz
 
 Fuzz harness for Avig.Kalkyl, built on [SharpFuzz](https://github.com/Metalnem/sharpfuzz) and
-libFuzzer the way `Medusa.Fuzz` is. It has three modes:
+libFuzzer the way `Medusa.Fuzz` is. Two scripts let Excel judge the results (see "Excel as the judge").
+The harness has three modes:
 
 - **smoke**: seeded random input with no coverage feedback, and nothing to install.
 - **libFuzzer**: coverage-guided mutation, run through `fuzz.ps1`.
@@ -17,6 +18,12 @@ The project is not part of the package: `publish.ps1` packs only `src/Avig.Kalky
 | `attribute-sweep` | crash and invariant | Every number attribute of the template (style and font indexes, row and column numbers, counts, sizes, sheet ids) gets each of 18 edge values in turn, with the harness of `xlsx-part`. About 2,000 inputs; run with `--iter 3000`. |
 | `xlsx-corrupt` | crash and invariant | A few damages in a real workbook (see below). Both readers must give the same cells. The workbook is then changed and saved: the saved file must open, hold everything the model said before saving, and be the same when it is saved again. |
 | `xlsx-decay` | crash and invariant | The same checks on a real workbook of which a share, 0.1 to 50 percent, is damaged. |
+| `xlsx-variant` | invariant | A real workbook written another way that means the same: another prefix, no cell addresses, texts in the cells, UTF-16, other part names, the strict form and so on (23 rewrites). The model must be the same when it is opened, after the same change, and after saving. |
+| `xlsx-edit` | invariant | A real workbook and up to 30 calls in a row (60 kinds). Rows inserted and deleted again leave it as it was, the saved file is what the model said, and saving in the middle makes no difference. |
+| `recalc` | invariant | Formulas on two sheets and up to 30 changes. Calculating what changed gives what calculating everything gives. |
+| `writers` | invariant | `XlsxWriter` and `Workbook` make the same workbook of the same data, and both pass the schema. |
+| `xlsx-broken` | crash and invariant | Nothing is wrong with the file but with the stream: it gives a few bytes at a time, breaks, or the call is cancelled. Only the stream's own exception, a failure or `OperationCanceledException` may come out, and a save that did not finish leaves the workbook as it was. |
+| `xlsx-cost` | time and memory | Small files, made worse step by step where they cost the most. Over 2.5 s or 400 MB for a file of a few kB is a finding. |
 | `encrypted` | crash, error kind | The template workbook encrypted with a known password (10 rounds, to stay fast) and mutated where the compound file and the encryption are: header fields, FAT and directory entries, numbers and base64 in the encryption description, and a cut file. Every input must open or give a `Result` with an error kind. |
 | `zip-raw` | crash | The bytes of the valid template workbook are mutated where the zip structure is: fields in local headers and the central directory (sizes, offsets, compression method, name lengths), a truncated file, junk in front, and repeated chunks. Each input is read with `KalkylLimits.StrictZip` on, which refuses most of them at once, and then with it off, so that the checks behind it are reached too. |
 | `formula` | crash | The formula engine gets any formula text. **Every** exception is a finding. |
@@ -81,6 +88,42 @@ none. This is by design. The package refuses a damaged zip or broken XML and say
 guess at what was there. With half of the values in every part gone nearly every file opens, but
 as a workbook without sheets that can be found.
 
+### Another way to write the same, and many calls in a row
+
+`xlsx-variant` and `xlsx-edit` use the same workbooks, and need no damage: what they find happens to
+ordinary files.
+
+- `xlsx-variant --undamaged` runs every workbook with each rewrite alone. Run it after every change to the reader.
+- `xlsx-edit --shrink FILE` (also `recalc`) takes away every call that a finding does not need, and writes
+  `FILE.min`. A sequence of 30 calls is usually two or three.
+- Microsoft's schema validator judges one saved file in four, against what the original already breaks. It misses
+  an element without a namespace, so `xlsx-variant` looks for that itself.
+- Some differences are right and are left out in the targets, with a comment that says why: the first filter
+  replaces the file's own, and a chart added here can do more than one read from a file.
+
+### Excel as the judge
+
+```powershell
+./check-in-excel.ps1 -Count 300 -Seed 1       # what xlsx-edit and xlsx-variant save, opened in Excel
+./compare-with-excel.ps1 -Count 2000 -Seed 1  # random formulas calculated by both
+```
+
+`check-in-excel.ps1` fails when Excel refuses or repairs a file whose original it opens. With seeds 2
+and 3 (2026-12-25) it opened 593 of 598, had none to repair, and could not open the original of the other 5.
+
+`compare-with-excel.ps1` lists where a formula differs. In the last round (seed 7) 1,417 of the 1,453
+formulas Excel takes were the same. It exits with 1 when any differ, which it always does. What is left is known:
+
+- which error wins when two arguments are wrong, and `#NUM!` or `#DIV/0!` for arguments no one uses
+  (a t distribution with 0 degrees of freedom);
+- an argument Excel cuts or rounds in its own way at the extremes (`PPMT` with half a period, `OFFSET`
+  with half a row, `EOMONTH` around the made-up 29 February 1900, `MOD` with a very small divisor);
+- the last digits of `F.INV`, `RATE` and `POISSON`;
+- `TEXT` with the format codes of the computer's language, which are always English here;
+- an array where Excel wants one value in `GROUPBY`, `SCAN`, `SWITCH`, `IFERROR` and `XLOOKUP`.
+
+Whole columns that spill are not compared.
+
 ### Why `formula-sweep` exists
 
 `REPT("",2147483648)` threw `ArgumentOutOfRangeException` once in the first run of `formula`.
@@ -134,6 +177,20 @@ The first round found thirteen bugs. Later rounds found four more: deep formulas
 | the same | A calculation chain that is the shared strings, and a second styles relationship to a part that is not there. | The strings were left out and **the file could not be opened again**; the styles were lost. |
 | the same | A reply on another cell than its comment, a table two sheets point to, two sheets with one name. | Inserting and deleting rows and columns moved or left the wrong things. With two sheets of one name it is now refused. |
 | opening the saved files in Excel (2026-12-25) | A file without a `Default` for `rels` in its content types, as older LibreOffice writes. | A link, note or picture that was added gave the sheet a relationships part without a type, and **Excel refused the file**. This needs no damage. |
+| `check-in-excel.ps1` (2026-12-25) | A file with a prefix on its elements (`x:worksheet`), as Microsoft's Open XML SDK writes. What was written into its parts had no prefix and so no namespace. | **Excel refused every such file after it was saved.** The package read it, since it goes by local names. |
+| `xlsx-edit` (2026-12-25) | Names, tables, rules, copies, filters and drawings after several calls: a sheet renamed under a pivot table, a table heading changed, a copy of a copy, a file's filter after rows were moved. | What was saved was not what the model said, or depended on when it was saved. |
+| the same | A filter over a sheet with a table. | **Excel refused the file.** It is now `Conflict`. |
+| `recalc` (2026-12-25) | A changed name, a new sheet, a table made larger, a hidden row, a spill that went away. | What depended on it **kept its old value** in `RecalculateAsync()`. |
+| the same | Everything that depended on a circular reference was 0, and a reference in the branch of `IF` that is not taken was called a circle. | Wrong values where Excel has right ones. |
+| `xlsx-broken` (2026-12-25) | `await using` on a writer whose stream had broken or been cancelled tried to finish the file. | The caller got `InvalidOperationException` or an unusable file in place of the stream's own exception. |
+| `compare-with-excel.ps1` (2026-12-25) | Numbers in text did not follow the culture; 43 functions from the Analysis ToolPak took a range; `STDEVA`, `MAXA` and others counted text in an array; `CHOOSE` gave one error for a whole array; `PMT` over very many periods; and about ten more. | Other values than Excel. The answers are in `ExcelComparisonTests.cs`. |
+| `xlsx-edit` (libFuzzer, 2026-12-25) | The rows of all the sparklines of a file deleted. | An empty list of them was left, and **Excel refused the file**. |
+| the same | A sheet copied, or rows inserted, before an array formula was calculated. | It was saved as an ordinary formula and **showed only its first value**. |
+| the same | Columns put into a table got their headings when the workbook was saved. | `AutoFitColumns` and formulas saw empty headings until then. Excel writes them at once. |
+| the same | `Subtotal` on rows in six or seven groups. | `InvalidOperationException` with half of the rows inserted. It is now `Invalid`, before anything is changed. |
+| `formula` (2026-12-25) | `=A1:XF57665`, a range alone in a cell, over `MaxArrayCells`. | `RecalculateAsync` **threw** and calculated nothing. The cell is now `#NUM!`. |
+
+`writers` and `xlsx-cost` have found nothing.
 
 Two findings were bugs in the harness, not in the package. `excel-date` complained about the
 order around day 60. That is the made-up date 1900-02-29, which reads as the 28th on purpose.
@@ -153,6 +210,12 @@ whether the fuzzer notices. These are the results with `--seed 11`:
 | `zip-raw` | remove the empty-name check in `XmlParts.CheckEntriesAsync` | 5 findings in 8,775 inputs |
 | `xlsx-corrupt` | keep a cell's format index when the file has no such format (`DocumentLoader`) | 5 findings in 502 inputs |
 | `xlsx-decay` | the same | 4 findings in 3,000 inputs |
+| `xlsx-variant` | keep the root's prefix (`RootXml`) | 5 findings in 50 inputs |
+| `xlsx-edit` | do not move the anchors in a file's drawing when rows are inserted (`StructureXml.MoveDrawingBy`) | 5 findings in 270 inputs |
+| `recalc` | ignore `Workbook.EverythingChanged` | 5 findings in 86 inputs |
+| `writers` | leave out `hidden` on rows in `SheetWriter` | 5 findings in 5 inputs |
+| `xlsx-broken` | finish the file in `XlsxWriter.DisposeAsync` also after a failed write | 5 findings in 48 inputs |
+| `xlsx-cost` | allocate 64 bytes per row number for every row | 5 findings in 285 inputs |
 | `encrypted` | remove the bounds check in `CompoundFile.Sector` | 5 findings in 39 inputs |
 | `formula` | make `FunctionCall.TryInteger` throw instead of returning `#NUM!` | 4 findings in 20,000 inputs |
 | `formula` | raise the parser's nesting limit from 255 to 1,000,000 | the process ends with a stack overflow; run with `--trace` to keep the input |
@@ -199,12 +262,17 @@ dotnet run -c Release -- xlsx-part --repro <file> --dump C:\temp\dump
 dotnet run -c Release -- xlsx-corrupt --undamaged
 dotnet run -c Release -- xlsx-corrupt --smoke --iter 1000 --seed 1
 dotnet run -c Release -- xlsx-decay --report 60 --seed 1
+
+# The same workbook written in other ways, and calls in a row (a few hundred inputs a minute)
+dotnet run -c Release -- xlsx-variant --undamaged
+dotnet run -c Release -- xlsx-edit --smoke --iter 200 --seed 1
+dotnet run -c Release -- xlsx-edit --shrink findings/xlsx-edit/crash-0000003e-000033.bin
 ```
 
 To run every saved input (`corpus/` and `findings/`) in a process of its own, with a time limit and a 1 GiB heap, use `./corpus-check.ps1`. That catches the stack overflows, out-of-memory failures and hangs that end or stall the smoke runner.
 
 Findings are saved in `findings/<target>/` as `crash-<seed>-<iteration>.bin`. An input that
-takes more than two seconds is saved as `slow-…`. A stack overflow ends the process before any
+takes more than five seconds is saved as `slow-…`. A stack overflow ends the process before any
 `catch` runs. In that case, run again with the same `--seed` and add `--trace`: every input is
 then written to `findings/<target>/last-input.bin` before it runs. `findings/` is not under
 version control. A real finding should become a regression test instead.
@@ -231,8 +299,9 @@ stay small and OneDrive does not upload a night's thousands of files. The seeds 
 
 `fuzz-night.ps1` splits the time by weight: the package targets get the most, and
 `attribute-sweep` is left out, because under libFuzzer it runs the harness of `xlsx-part`. It
-writes a log to `findings/night-<date>.log`, ends with `corpus-check.ps1`, and keeps the
-computer awake until it is done.
+writes a log to `findings/night-<date>.log`, ends with `corpus-check.ps1` and, where Excel is
+installed, `check-in-excel.ps1` and `compare-with-excel.ps1` with the date as the seed, and keeps the
+computer awake until it is done. The comparison is for reading and does not fail the night.
 
 #### Every night
 
@@ -250,7 +319,7 @@ computer awake until it is done.
 The task runs as you, and only while you are logged on (a locked screen is fine), so it needs
 no stored password and no administrator. It wakes the computer from sleep. A night missed
 because the computer was off is not made up in the morning. A last result of 0 means nothing
-was found; 1 means a finding, or that corpus-check failed: read the log.
+was found; 1 means a finding, or that corpus-check or Excel failed: read the log.
 
 The first libFuzzer runs (2026-11-24, libfuzzer-dotnet v2025.05.02) found two bugs within a
 minute that 50,000 smoke inputs had missed:

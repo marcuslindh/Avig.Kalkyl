@@ -205,7 +205,7 @@ internal static class RegexFunctions
 
     private static bool TryText(FunctionCall call, Value item, out string text, out Value error)
     {
-        Value converted = Coerce.ToText(item);
+        Value converted = Coerce.ToText(item, call.Conversion);
         text = string.Empty;
         error = Value.Blank;
 

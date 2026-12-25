@@ -10,7 +10,8 @@ public sealed partial class Worksheet
     /// Changes the cells of a conditional format, by its place in <see cref="ConditionalFormats"/>. A rule
     /// of the file keeps everything else it has (its format, its colour scale or data bars), and the rules
     /// that share its cells in the file (one conditionalFormatting with several rules, as Excel writes rules
-    /// made for the same cells) change with it.
+    /// made for the same cells) change with it. Relative references in the formulas follow from the old first
+    /// cell to the new one, as in Excel.
     /// </summary>
     /// <param name="index">The rule's place in <see cref="ConditionalFormats"/>.</param>
     /// <param name="ranges">The cells, one range or several separated by spaces, such as <c>B2:B20 D2:D20</c>.</param>
@@ -29,7 +30,7 @@ public sealed partial class Worksheet
                 return Result<(CellRange, ConditionalFormat?)>.Invalid("A conditional format added here covers one range.");
             }
 
-            return Result<(CellRange, ConditionalFormat?)>.Success((parsed[0], format));
+            return Result<(CellRange, ConditionalFormat?)>.Success((parsed[0], MoveFormat(format, parsed[0].First.Row - range.First.Row, parsed[0].First.Column - range.First.Column)));
         });
     }
 

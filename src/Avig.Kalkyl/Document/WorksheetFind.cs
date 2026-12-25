@@ -258,7 +258,7 @@ public sealed partial class Worksheet
 
         if (cell.Formula is not null)
         {
-            text = "=" + cell.Formula;
+            text = "=" + FormulaFile.WithoutPrefixes(cell.Formula);
 
             return true;
         }

@@ -13,8 +13,20 @@ public sealed partial class Worksheet
     /// <summary>Elements of a sheet part that a copy of an opened sheet takes as they are, besides what the model holds.</summary>
     private static readonly HashSet<string> CopiedElementNames = new(StringComparer.Ordinal)
     {
-        "sheetProtection", "protectedRanges", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "ignoredErrors", "drawing", "tableParts", "extLst",
+        "sheetProtection", "protectedRanges", "autoFilter", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "ignoredErrors", "drawing", "tableParts", "extLst",
     };
+
+    /// <summary>
+    /// One copying of a sheet: what the sheet copied from was called, what the copy was, and the renames and
+    /// changes made to the first since the file was opened, or since it was itself copied.
+    /// </summary>
+    internal sealed record CopiedStage(string From, string To, IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> Renames, IReadOnlyList<FormulaMover.Change> Moves, string ChartKey);
+
+    /// <summary>How the file's sheet became this one: one stage for a copy of a sheet of the file, two for a copy of that copy.</summary>
+    internal List<CopiedStage> CopiedStages { get; } = [];
+
+    /// <summary>What a change to one of the sheet's charts puts before the chart part's name: a copy's charts are other charts, in the same part until the workbook is saved.</summary>
+    internal string ChartKey { get; private set; } = string.Empty;
 
     /// <summary>The part of the opened sheet this one is a copy of; its drawing, tables and links are copied for it when the workbook is saved.</summary>
     internal string? CopiedSourcePath { get; private set; }
@@ -194,8 +206,6 @@ public sealed partial class Worksheet
 
             switch (xml.LocalName)
             {
-                case "drawing" when extras.Drawings.Count > 0:
-                    return "it has pictures, charts or shapes both from the file and added here, which are not copied together yet";
 
                 case "tableParts" when FileTables().Exists(table => Workbook.Pivots.Loaded.TableParts.TryGetValue(table.Name, out FileTablePart? part) == true && part.FromQuery == true) == true:
                     return "it has a table filled by a query or an XML map";
@@ -249,6 +259,20 @@ public sealed partial class Worksheet
         copy.splitRows = SplitRows;
         copy.splitColumns = SplitColumns;
         copy.autoFilter = autoFilter;
+
+        foreach ((int column, FilterCriteria criteria) in filters)
+        {
+            copy.filters[column] = criteria;
+        }
+
+        copy.filteredRows.UnionWith(filteredRows);
+
+        if (FilterChanged == false)
+        {
+            copy.FileFilterRange = FileFilterRange;
+            copy.FileFilterCleared = FileFilterCleared;
+        }
+
         copy.view = view;
         copy.pageSetup = pageSetup;
         copy.PageSetupChanged = pageSetup is not null;
@@ -259,7 +283,7 @@ public sealed partial class Worksheet
             copy.merges.Load(block);
         }
 
-        copy.extras.CopyFrom(extras);
+        copy.extras.CopyFrom(extras, Name, copy.Name);
 
         foreach (NoteInfo note in LoadedNotes)
         {
@@ -378,7 +402,14 @@ public sealed partial class Worksheet
 
         foreach ((string tableName, TableDefinition table) in FileTables())
         {
-            if (Workbook.Pivots.Loaded.TableParts.TryGetValue(tableName, out FileTablePart? part) == false)
+            string partPath = CopiedTables.Find(own => string.Equals(own.Name, tableName, StringComparison.OrdinalIgnoreCase)).Part ?? string.Empty;
+
+            if (Workbook.Pivots.Loaded.TableParts.TryGetValue(tableName, out FileTablePart? part) == true)
+            {
+                partPath = part.Path;
+            }
+
+            if (partPath.Length == 0)
             {
                 continue;
             }
@@ -387,7 +418,7 @@ public sealed partial class Worksheet
             Workbook.Pivots.Loaded.TableDefinitions[copied] = table with { Name = copied, Sheet = copy };
 
             Workbook.Pivots.Loaded.Tables[copied] = (copy.Name, table.Range);
-            copy.CopiedTables.Add((part.Path, copied));
+            copy.CopiedTables.Add((partPath, copied));
             renames.Add((tableName, copied));
         }
 
@@ -467,14 +498,28 @@ public sealed partial class Worksheet
     /// <summary>The elements of the file's sheet part that the copy takes as they are.</summary>
     private void CopyFileParts(Worksheet copy)
     {
+        (IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames, List<FormulaMover.Change> moves) = ChangesSinceFile();
         copy.CopiedAt = (Workbook.SheetNameChanges.Count, Workbook.StructureChanges.Count);
 
-        if (Source is null || Workbook.Package is not byte[] package)
+        if ((Source?.Path ?? CopiedSourcePath) is not string sourcePath || Workbook.Package is not byte[] package)
         {
             return;
         }
 
-        copy.CopiedSourcePath = Source.Path;
+        copy.CopiedSourcePath = sourcePath;
+        copy.CopiedStages.AddRange(CopiedStages);
+        copy.CopiedStages.Add(new CopiedStage(Name, copy.Name, renames, moves, ChartKey));
+        Workbook.CopiedSheets++;
+        copy.ChartKey = "copy " + SheetXml.Text(Workbook.CopiedSheets) + ": ";
+
+        // A copy of a copy takes what the first one took, as it is now.
+        if (Source is null)
+        {
+            copy.CopiedElements.AddRange(CopiedElementsNow().Where(element => (element.Name.LocalName == "sheetProtection" && ProtectionChanged == true) == false && (element.Name.LocalName == "autoFilter" && FilterChanged == true) == false && (PageSetupXml.Elements.Contains(element.Name.LocalName) == true && PageSetupChanged == true) == false));
+            RenameSparklines(copy);
+
+            return;
+        }
 
         using ZipArchive archive = new(new MemoryStream(package, false), ZipArchiveMode.Read);
 
@@ -483,7 +528,6 @@ public sealed partial class Worksheet
             return;
         }
 
-        List<FormulaMover.Change> moves = Workbook.CurrentStructureChanges();
         using Stream stream = entry.Open();
         using XmlReader xml = XmlParts.CreateReader(stream);
         xml.MoveToContent();
@@ -501,10 +545,18 @@ public sealed partial class Worksheet
             string name = xml.LocalName;
             XElement element = (XElement)XNode.ReadFrom(xml);
 
+            // The ids Excel follows co-authors' changes by belong to the sheet they are in.
+            element.DescendantsAndSelf().Attributes().Where(attribute => attribute.Name.NamespaceName.Contains("/revision", StringComparison.Ordinal) == true).Remove();
+
             // The model's own settings, when they were given, are written instead.
-            if ((name == "sheetProtection" && ProtectionChanged == true) || (PageSetupXml.Elements.Contains(name) == true && PageSetupChanged == true))
+            if ((name == "sheetProtection" && ProtectionChanged == true) || (name == "autoFilter" && FilterChanged == true) || (PageSetupXml.Elements.Contains(name) == true && PageSetupChanged == true))
             {
                 continue;
+            }
+
+            if (name == "autoFilter" && FileFilterCleared == true)
+            {
+                element.Elements().Where(child => child.Name.LocalName == "filterColumn").Remove();
             }
 
             if (name == "pageSetup")
@@ -535,5 +587,111 @@ public sealed partial class Worksheet
             // What pointed at this sheet without naming it points at the copy now.
             copy.CopiedElements.Add(element);
         }
+
+        RenameSparklines(copy);
+    }
+
+    /// <summary>Points the sparklines a copy took from the file at the copy's cells, as Excel does.</summary>
+    private void RenameSparklines(Worksheet copy)
+    {
+        foreach (XElement data in copy.CopiedElements.Descendants().Where(element => element.Name.LocalName == "sparkline").Elements().Where(element => element.Name.LocalName == "f"))
+        {
+            data.Value = SheetNames.Rename(data.Value, Name, copy.Name);
+        }
+    }
+
+    /// <summary>
+    /// The sheets renamed and the rows, columns, drawings and charts changed since the file was opened, or since
+    /// this sheet was copied from one of the file: what is still to be done with what it has from the file.
+    /// </summary>
+    private (IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> Renames, List<FormulaMover.Change> Moves) ChangesSinceFile()
+    {
+        if (Source is not null)
+        {
+            return ([.. Workbook.SheetNameChanges], Workbook.CurrentStructureChanges());
+        }
+
+        List<FormulaMover.Change> moves = [.. Workbook.StructureChanges.Skip(CopiedAt.Changes).Where(pair => Workbook.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
+
+        return ([.. Workbook.SheetNameChanges.Skip(CopiedAt.Renames)], moves);
+    }
+
+    /// <summary>Whether the sheet is a copy that still has the filter of the file's sheet, over the same cells.</summary>
+    internal bool HasCopiedFilter => FilterChanged == false && FileFilterRange is not null && CopiedElements.Exists(element => element.Name.LocalName == "autoFilter") == true;
+
+    /// <summary>The elements of the file's sheet part a copy took, with the sheet renames and the row and column changes made since.</summary>
+    internal List<XElement> CopiedElementsNow()
+    {
+        (IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames, List<FormulaMover.Change> moves) = ChangesSinceFile();
+        List<XElement> elements = [];
+
+        foreach (XElement original in CopiedElements)
+        {
+            XElement element = new(original);
+
+            foreach (XElement formula in element.DescendantsAndSelf().Where(item => item.Name.LocalName is "formula" or "formula1" or "formula2" or "f" && item.HasElements == false).ToList())
+            {
+                formula.Value = Renamed(formula.Value, renames);
+            }
+
+            if (StructureXml.MoveSheetElement(element, Name, moves) == true)
+            {
+                elements.Add(element);
+            }
+        }
+
+        return elements;
+    }
+
+    /// <summary>The file's drawing part made into this sheet's, as it is now: every change since the file was opened, before and after the sheet was copied.</summary>
+    internal void MoveFileDrawing(XElement drawing)
+    {
+        foreach (CopiedStage stage in CopiedStages)
+        {
+            StructureXml.MoveDrawing(drawing, stage.From, stage.Moves);
+        }
+
+        StructureXml.MoveDrawing(drawing, Name, ChangesSinceFile().Moves);
+    }
+
+    /// <summary>A chart part of the file made into this sheet's, as it is now. A copy's series that showed the sheet copied show the copy, as in Excel.</summary>
+    internal void MoveFileChart(XElement chart, string part)
+    {
+        List<XElement> formulas = [.. chart.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false)];
+
+        foreach (CopiedStage stage in CopiedStages)
+        {
+            foreach (XElement formula in formulas)
+            {
+                formula.Value = Renamed(formula.Value, stage.Renames);
+            }
+
+            StructureXml.MoveChart(chart, stage.Moves, stage.ChartKey + part);
+            formulas = [.. chart.Descendants().Where(element => element.Name.LocalName == "f" && element.HasElements == false)];
+
+            foreach (XElement formula in formulas)
+            {
+                formula.Value = SheetNames.Rename(formula.Value, stage.From, stage.To);
+            }
+        }
+
+        (IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames, List<FormulaMover.Change> moves) = ChangesSinceFile();
+
+        foreach (XElement formula in formulas)
+        {
+            formula.Value = Renamed(formula.Value, renames);
+        }
+
+        StructureXml.MoveChart(chart, moves, ChartKey + part);
+    }
+
+    private static string Renamed(string formula, IReadOnlyList<(string OldName, string? NewName, IReadOnlyList<string> Order)> renames)
+    {
+        foreach ((string oldName, string? newName, IReadOnlyList<string> order) in renames)
+        {
+            formula = SheetNames.Rename(formula, oldName, newName, order);
+        }
+
+        return formula;
     }
 }

@@ -292,6 +292,16 @@ internal sealed class StyleTable
                 rotation = 90 - format.Rotation;
             }
 
+            NamedStyle? named = NamedOf(InRange(format.XfId, lists.StyleFormats.Count), namedStyles);
+            FontInfo reference = baseFont;
+
+            // A cell whose font is not its named style's has a font of its own, also when it is the workbook's: a
+            // changed cell would otherwise get the named style's.
+            if (named is not null && lists.StyleFormats[format.XfId].FontId is int styleFont && styleFont >= 0 && styleFont < fonts.Count)
+            {
+                reference = fonts[styleFont];
+            }
+
             Style style = new()
             {
                 Bold = font.Bold,
@@ -300,8 +310,8 @@ internal sealed class StyleTable
                 DoubleUnderline = font.DoubleUnderline,
                 Strikethrough = font.Strike,
                 FontColor = Different(font.Color, baseFont.Color),
-                FontSize = DifferentSize(font.Size ?? 11, baseFont.Size),
-                FontName = Different(font.Name ?? "Calibri", baseFont.Name),
+                FontSize = OwnSize(font, baseFont, reference),
+                FontName = OwnName(font, baseFont, reference),
                 Background = fill.Background,
                 Pattern = fill.Pattern,
                 PatternColor = fill.PatternColor,
@@ -317,7 +327,7 @@ internal sealed class StyleTable
                 Unlocked = format.Unlocked,
                 HideFormula = format.HideFormula,
                 Checkbox = format.Complement >= 0 && checkboxes.Contains(format.Complement) == true,
-                NamedStyle = NamedOf(InRange(format.XfId, lists.StyleFormats.Count), namedStyles),
+                NamedStyle = named,
             };
 
             styles[index] = Intern(style);
@@ -364,6 +374,32 @@ internal sealed class StyleTable
         }
 
         return named;
+    }
+
+    /// <summary>The size a cell's font has by itself: null for the workbook's, unless the cell's named style has another font.</summary>
+    private static double? OwnSize(FontInfo font, FontInfo baseFont, FontInfo styleFont)
+    {
+        double size = font.Size ?? 11;
+
+        if (size == (styleFont.Size ?? 11) && (font.Name ?? "Calibri") == (styleFont.Name ?? "Calibri"))
+        {
+            return DifferentSize(size, baseFont.Size);
+        }
+
+        return size;
+    }
+
+    /// <summary>As <see cref="OwnSize"/>, for the font's name.</summary>
+    private static string? OwnName(FontInfo font, FontInfo baseFont, FontInfo styleFont)
+    {
+        string name = font.Name ?? "Calibri";
+
+        if ((font.Size ?? 11) == (styleFont.Size ?? 11) && name == (styleFont.Name ?? "Calibri"))
+        {
+            return Different(name, baseFont.Name);
+        }
+
+        return name;
     }
 
     /// <summary>The unstyled style shares the one <see cref="Style.Default"/> instance.</summary>

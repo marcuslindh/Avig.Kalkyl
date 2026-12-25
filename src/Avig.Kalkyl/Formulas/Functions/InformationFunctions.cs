@@ -64,7 +64,7 @@ internal static class InformationFunctions
             return error;
         }
 
-        return Value.FromBool(range.Sheet[range.FirstRow, range.FirstColumn].Formula is not null);
+        return call.ForCells(range, (row, column) => Value.FromBool(range.Sheet[row, column].Formula is not null));
     }
 
     private static Value ErrorType(FunctionCall call)

@@ -10,12 +10,15 @@ namespace Avig.Kalkyl.Fuzz;
 /// </summary>
 internal static class DamagedFile
 {
+    /// <summary>A comment gets an id of its own when it is added.</summary>
+    private static readonly Regex Id = new("[{][0-9A-F-]{36}[}]");
+
     private static readonly Regex NotCompared = new("<row r=\"[0-9]+\" />| activeTab=\"[0-9]+\"| xmlns=\"[^\"]+\"");
 
     /// <summary>What a column without a width is written with when its other settings change.</summary>
     private const double DefaultWidth = 9.140625;
 
-    private static readonly KalkylLimits Limits = KalkylLimits.Default with
+    internal static readonly KalkylLimits Limits = KalkylLimits.Default with
     {
         MaxUncompressedBytes = 64 * 1024 * 1024,
         MaxCells = 500_000,
@@ -132,7 +135,7 @@ internal static class DamagedFile
     }
 
     /// <summary>Does one of the things a program does with a file before it saves it. False when that could not be finished.</summary>
-    private static async Task<bool> ChangeAsync(Workbook book, int change)
+    internal static async Task<bool> ChangeAsync(Workbook book, int change)
     {
         switch (change)
         {
@@ -170,7 +173,7 @@ internal static class DamagedFile
     }
 
     /// <summary>Adds one of each thing that goes into a part the file may have already. One the sheet has no room for is refused.</summary>
-    private static void AddThings(Worksheet sheet)
+    internal static void AddThings(Worksheet sheet)
     {
         _ = sheet.AddNote("C3", new Note("A note"));
         _ = sheet.AddComment("D4", new Comment("Fuzz", "A comment"));
@@ -181,7 +184,7 @@ internal static class DamagedFile
         sheet.View = sheet.View with { Zoom = 120 };
     }
 
-    private static async Task<byte[]> SaveAsync(Workbook book)
+    internal static async Task<byte[]> SaveAsync(Workbook book)
     {
         using MemoryStream output = new();
         await book.SaveAsync(output);
@@ -189,7 +192,7 @@ internal static class DamagedFile
         return output.ToArray();
     }
 
-    private static async Task<Workbook> OpenSavedAsync(byte[] saved, KalkylLimits limits)
+    internal static async Task<Workbook> OpenSavedAsync(byte[] saved, KalkylLimits limits)
     {
         // What the package writes always passes the strict check, whatever it read.
         Result<Workbook> opened = await Workbook.OpenAsync(new MemoryStream(saved), limits with { StrictZip = true });
@@ -205,7 +208,7 @@ internal static class DamagedFile
     }
 
     /// <summary>The streaming reader and the document model must read the same cells.</summary>
-    private static async Task CompareReadersAsync(byte[] file, KalkylLimits limits, Workbook book)
+    internal static async Task CompareReadersAsync(byte[] file, KalkylLimits limits, Workbook book)
     {
         Result<XlsxReader> opened = await XlsxReader.OpenAsync(new MemoryStream(file), limits);
 
@@ -272,7 +275,7 @@ internal static class DamagedFile
     }
 
     /// <summary>Where the workbook has cells.</summary>
-    private static HashSet<(int Sheet, int Row, int Column)> CellsOf(Workbook book)
+    internal static HashSet<(int Sheet, int Row, int Column)> CellsOf(Workbook book)
     {
         HashSet<(int Sheet, int Row, int Column)> cells = [];
 
@@ -294,7 +297,7 @@ internal static class DamagedFile
     }
 
     /// <summary>Everything of a workbook that saving must not change, as lines.</summary>
-    private static List<string> Describe(Workbook book, bool all, bool adds, HashSet<(int Sheet, int Row, int Column)>? recalculated)
+    internal static List<string> Describe(Workbook book, bool all, bool adds, HashSet<(int Sheet, int Row, int Column)>? recalculated)
     {
         List<string> lines = [$"1904 {book.Uses1904Dates}, active content {book.ActiveContent}, protection {book.Protection is not null}"];
         // 'Data'!A1 and Data!A1 are the same. The filter's own hidden name is left out: it is written from the sheet's filter.
@@ -309,7 +312,7 @@ internal static class DamagedFile
             string name = sheet.Name;
 
             // A filter is over the used range, so a sheet without cells is saved without one.
-            bool filter = sheet.AutoFilter == true && sheet.RowCount > 0;
+            bool filter = sheet.AutoFilter == true && sheet.RowCount > 0 && sheet.ColumnCount > 0;
             lines.Add($"sheet {name} {sheet.Visibility} frozen {sheet.FrozenRows},{sheet.FrozenColumns} filter {filter} protected {sheet.IsProtected}");
             lines.AddRange(sheet.MergedCells.Select(range => $"{name} merged {range}"));
             lines.AddRange(sheet.Notes.OrderBy(note => note.Cell.Row).ThenBy(note => note.Cell.Column).Select(note => $"{name} note {note}"));
@@ -400,7 +403,7 @@ internal static class DamagedFile
         return formula.ToUpperInvariant();
     }
 
-    private static string Text(CellValue value)
+    internal static string Text(CellValue value)
     {
         // Saved as #VALUE!, as Excel does.
         if (value.TryGetError(out string? code) == true && code is "#SPILL!" or "#CALC!")
@@ -421,7 +424,7 @@ internal static class DamagedFile
         return $"{value.Kind} {value}";
     }
 
-    private static void Compare(string what, List<string> expected, List<string> actual)
+    internal static void Compare(string what, List<string> expected, List<string> actual)
     {
         for (int index = 0; index < Math.Max(expected.Count, actual.Count); index++)
         {
@@ -456,7 +459,7 @@ internal static class DamagedFile
     }
 
     /// <summary>Saving what was saved gives the same parts. Not the same bytes: a zip file has the time in it.</summary>
-    private static void CompareParts(byte[] first, byte[] second)
+    internal static void CompareParts(byte[] first, byte[] second, bool sameIds = true)
     {
         if (FileDamage.TryUnpack(first, out List<(string Name, byte[] Data)> left) == false || FileDamage.TryUnpack(second, out List<(string Name, byte[] Data)> right) == false)
         {
@@ -474,6 +477,13 @@ internal static class DamagedFile
         foreach ((string name, byte[] data) in left)
         {
             byte[] again = right.Find(entry => entry.Name == name).Data;
+
+            if (sameIds == false)
+            {
+                Compare($"A second save changes {name}", [Id.Replace(Encoding.UTF8.GetString(data), string.Empty)], [Id.Replace(Encoding.UTF8.GetString(again), string.Empty)]);
+
+                continue;
+            }
 
             if (data.AsSpan().SequenceEqual(again) == false)
             {

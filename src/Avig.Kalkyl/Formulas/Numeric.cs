@@ -33,6 +33,12 @@ internal static class Numeric
                 return (double)Math.Round(exact, Math.Min(digits, 28), MidpointRounding.AwayFromZero);
             }
 
+            // A number this large has no decimals to round.
+            if (double.IsFinite(shown * scale) == false)
+            {
+                return shown;
+            }
+
             return Math.Round(shown * scale, MidpointRounding.AwayFromZero) / scale;
         }
 
@@ -45,6 +51,11 @@ internal static class Numeric
         double shown = double.Parse(number.ToString("G15", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
         double scale = Math.Pow(10, digits);
 
+        if (double.IsFinite(shown * scale) == false)
+        {
+            return shown;
+        }
+
         return Math.Truncate(Math.Round(shown * scale, 9)) / scale;
     }
 
@@ -53,6 +64,12 @@ internal static class Numeric
     {
         double shown = double.Parse(number.ToString("G15", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
         double scale = Math.Pow(10, digits);
+
+        if (double.IsFinite(shown * scale) == false)
+        {
+            return shown;
+        }
+
         double scaled = Math.Round(shown * scale, 9);
 
         if (scaled < 0)

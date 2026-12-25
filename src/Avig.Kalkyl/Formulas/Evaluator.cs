@@ -6,6 +6,19 @@ namespace Avig.Kalkyl.Formulas;
 /// <summary>Reads a formula cell that may still be waiting for its new value.</summary>
 internal delegate bool PendingCellReader(Worksheet sheet, int row, int column, out Value value);
 
+/// <summary>What the cell of a spilled array gives while its formula may still be waiting.</summary>
+internal enum SpilledCell
+{
+    /// <summary>The value in it.</summary>
+    Stored,
+
+    /// <summary>The formula was calculated just now, so the cell is read again.</summary>
+    ReadAgain,
+
+    /// <summary>Nothing: the formula that fills the cell is the one being calculated.</summary>
+    Blank,
+}
+
 /// <summary>
 /// Where a formula is evaluated: the sheet and cell it belongs to (row and column 0-based), the
 /// names LET and LAMBDA have given so far, and, for a cell of a shared formula evaluated with the
@@ -46,6 +59,12 @@ internal sealed class Evaluator
     {
         "OFFSET", "INDIRECT",
     };
+
+    /// <summary>Whether a function gives one of its arguments back, as IF does.</summary>
+    public static bool IsPassThrough(string name)
+    {
+        return PassThroughFunctions.Contains(name);
+    }
 
     private static readonly HashSet<string> ArrayFunctions = new(StringComparer.Ordinal)
     {
@@ -89,9 +108,9 @@ internal sealed class Evaluator
 
     /// <summary>
     /// Asked, when a cell a dynamic array spilled into is read, to calculate the array's formula
-    /// (the anchor) first if it is waiting; true when it did, so the cell is read again.
+    /// (the anchor) first if it is waiting; the answer is what the cell then gives.
     /// </summary>
-    public Func<Worksheet, int, int, bool>? SpillPending { get; set; }
+    public Func<Worksheet, int, int, SpilledCell>? SpillPending { get; set; }
 
     /// <summary>
     /// Set when the formula being evaluated worked on arrays: an operator on ranges or arrays, or
@@ -306,14 +325,24 @@ internal sealed class Evaluator
         }
 
         // A cell of a spilled array: its anchor may be about to spill something else into it.
-        if (entry.SpillAnchor is (int anchorRow, int anchorColumn) && SpillPending is not null && SpillPending(sheet, anchorRow, anchorColumn) == true)
+        if (entry.SpillAnchor is (int anchorRow, int anchorColumn) && SpillPending is not null)
         {
-            if (sheet.TryGetEntry(row, column, out CellEntry? again) == false)
+            SpilledCell given = SpillPending(sheet, anchorRow, anchorColumn);
+
+            if (given == SpilledCell.Blank)
             {
                 return Value.Blank;
             }
 
-            return FromCellValue(again.Cell.Value);
+            if (given == SpilledCell.ReadAgain)
+            {
+                if (sheet.TryGetEntry(row, column, out CellEntry? again) == false)
+                {
+                    return Value.Blank;
+                }
+
+                return FromCellValue(again.Cell.Value);
+            }
         }
 
         return FromCellValue(cell.Value);
@@ -953,7 +982,8 @@ internal sealed class Evaluator
 
         if (unary.Operator == "+")
         {
-            return operand;
+            // The value is unchanged, but it is a value: +A1:A3 is an array and no reference.
+            return Map(operand, context, value => value);
         }
 
         return Map(operand, context, value => Arithmetic(Value.FromNumber(0), value, "-"));
@@ -1039,14 +1069,14 @@ internal sealed class Evaluator
                 return Arithmetic(left, right, op);
 
             case "&":
-                Value leftText = Coerce.ToText(left);
+                Value leftText = Coerce.ToText(left, Conversion);
 
                 if (leftText.IsError == true)
                 {
                     return leftText;
                 }
 
-                Value rightText = Coerce.ToText(right);
+                Value rightText = Coerce.ToText(right, Conversion);
 
                 if (rightText.IsError == true)
                 {

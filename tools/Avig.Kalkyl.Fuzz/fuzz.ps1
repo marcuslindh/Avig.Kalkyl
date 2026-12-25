@@ -1,17 +1,22 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("xlsx-part", "xlsx-corrupt", "xlsx-decay", "zip-raw", "attribute-sweep", "formula", "formula-sweep", "formula-shift", "roundtrip", "cell-text", "excel-date", "cell-address")]
+    [ValidateSet("xlsx-part", "xlsx-corrupt", "xlsx-decay", "xlsx-variant", "xlsx-edit", "xlsx-broken", "xlsx-cost", "recalc", "writers", "encrypted", "zip-raw", "attribute-sweep", "formula", "formula-sweep", "formula-shift", "roundtrip", "cell-text", "excel-date", "cell-address")]
     [string]$Target,
 
     [int]$RuntimeSeconds = 60,
     [int]$Workers = 1,
-    [int]$TimeoutSeconds = 10
+    [int]$TimeoutSeconds = 0
 )
 
 # Coverage-guided fuzzing with libFuzzer: publish the harness, instrument Avig.Kalkyl.dll with
 # SharpFuzz, and run libfuzzer-dotnet against corpus/<target>. Findings land in findings/<target>.
 
 $ErrorActionPreference = "Stop"
+
+# An input to these two opens, changes and saves a real workbook several times, instrumented.
+if ($TimeoutSeconds -eq 0) {
+    $TimeoutSeconds = if ($Target -in "xlsx-edit", "xlsx-variant") { 90 } else { 10 }
+}
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $project = Join-Path $scriptDir "Avig.Kalkyl.Fuzz.csproj"

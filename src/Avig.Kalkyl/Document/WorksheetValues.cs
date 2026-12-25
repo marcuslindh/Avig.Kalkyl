@@ -65,6 +65,15 @@ public sealed partial class Worksheet
         foreach ((int row, int column, CellEntry cell) in found)
         {
             arrayFormulas.Remove((row, column));
+
+            // A formula that was never calculated had no value, and leaves an empty cell.
+            if (cell.Cell.Value.IsEmpty == true && cell.Cell.Style.Equals(Style.Default) == true && cell.StyleFromFile == false)
+            {
+                Clear(row, column);
+
+                continue;
+            }
+
             GetRow(row).Cells[column] = new CellEntry(Cell.Create(cell.Cell.Value, null, cell.Cell.Style), null, cell.StyleIndex, cell.StyleFromFile);
             Workbook.MarkChanged(this, row, column);
         }

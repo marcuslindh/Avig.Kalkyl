@@ -11,6 +11,8 @@ internal static class RealFiles
 {
     private const int MaxFile = 256 * 1024;
 
+    private const int SmallFile = 40 * 1024;
+
     private static readonly Lazy<(uint Key, string Name, byte[] Data)[]> Files = new(Find);
 
     /// <summary>The name and bytes of every file.</summary>
@@ -23,6 +25,12 @@ internal static class RealFiles
     public static (uint Key, string Name, byte[] Data) Pick(uint key)
     {
         return Files.Value.MinBy(file => Math.Min(file.Key - key, key - file.Key));
+    }
+
+    /// <summary>As <see cref="Pick"/>, among the files of at most 40 KB: for a target that goes through the whole workbook many times.</summary>
+    public static (uint Key, string Name, byte[] Data) PickSmall(uint key)
+    {
+        return Files.Value.Where(file => file.Data.Length <= SmallFile).DefaultIfEmpty(Files.Value[0]).MinBy(file => Math.Min(file.Key - key, key - file.Key));
     }
 
     private static (uint Key, string Name, byte[] Data)[] Find()

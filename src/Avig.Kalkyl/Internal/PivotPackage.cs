@@ -43,6 +43,9 @@ internal sealed class PivotPackage
         paths = new HashSet<string>(existingPaths, StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>The names of the parts, those of the file and those written here.</summary>
+    public IEnumerable<string> Paths => paths;
+
     /// <summary>Workbook relationships to add: type and target from the package root.</summary>
     public List<(string Type, string Target)> WorkbookRelationships { get; } = [];
 

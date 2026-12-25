@@ -104,7 +104,7 @@ public sealed partial class Worksheet
     {
         get
         {
-            if (ProtectionChanged == true || Source is null)
+            if (ProtectionChanged == true || (Source is null && CopiedElements.Count == 0))
             {
                 return Protection is not null;
             }
@@ -318,27 +318,26 @@ public sealed partial class Worksheet
     {
         List<XElement> elements = [];
         HashSet<string> read = new(StringComparer.Ordinal);
-        string? path = Source?.Path ?? CopiedSourcePath;
 
-        if (path is null || Workbook.Package is not byte[] package)
+        // A copy has taken what the sheet it was copied from had then.
+        if (Source is null)
+        {
+            return [.. CopiedElementsNow().Where(element => names.Contains(element.Name.LocalName) == true)];
+        }
+
+        if (Workbook.Package is not byte[] package)
         {
             return elements;
         }
 
         using ZipArchive archive = new(new MemoryStream(package, false), ZipArchiveMode.Read);
 
-        if (XmlParts.TryFindEntry(archive, path, out ZipArchiveEntry? entry) == false)
+        if (XmlParts.TryFindEntry(archive, Source.Path, out ZipArchiveEntry? entry) == false)
         {
             return elements;
         }
 
         List<FormulaMover.Change> moves = Workbook.CurrentStructureChanges();
-
-        if (Source is null)
-        {
-            moves = [.. Workbook.StructureChanges.Skip(CopiedAt.Changes).Where(pair => Workbook.Sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
-        }
-
         using Stream stream = entry.Open();
         using XmlReader xml = XmlParts.CreateReader(stream);
 

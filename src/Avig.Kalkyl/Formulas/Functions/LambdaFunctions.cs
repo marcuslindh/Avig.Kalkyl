@@ -91,6 +91,12 @@ internal static class LambdaFunctions
                 return error;
             }
 
+            // Among several arguments every one must be an array or a reference; a single value is not stretched.
+            if (last > 1 && call.Raw(index).Kind is not (ValueKind.Array or ValueKind.Reference))
+            {
+                return Value.ValueError;
+            }
+
             arrays.Add(array);
         }
 
@@ -294,28 +300,14 @@ internal static class LambdaFunctions
 
     private static Value Item(ValueArray array, int row, int column, out bool missing)
     {
-        missing = false;
-        int sourceRow = row;
-        int sourceColumn = column;
+        missing = row >= array.Rows || column >= array.Columns;
 
-        if (array.Rows == 1)
+        if (missing == true)
         {
-            sourceRow = 0;
-        }
-
-        if (array.Columns == 1)
-        {
-            sourceColumn = 0;
-        }
-
-        if (sourceRow >= array.Rows || sourceColumn >= array.Columns)
-        {
-            missing = true;
-
             return Value.NA;
         }
 
-        return array[sourceRow, sourceColumn];
+        return array[row, column];
     }
 
     /// <summary>What the LAMBDA gave as one item of the result: one value; an array or a range of more than one cell is #CALC!.</summary>

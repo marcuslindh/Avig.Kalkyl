@@ -268,7 +268,8 @@ Excel writes it, each text once, which makes a column of repeated values small. 
 until the file is finished, up to a million texts or 50 million characters, after which the text
 goes into the cells; `SharedStrings = false` puts all text into the cells. Column widths and frozen
 panes come before the first row, since they go at the top of the sheet in the file; the filter,
-charts, pictures and rules can be added at any time before the sheet is finished.
+charts, pictures and rules can be added at any time before the sheet is finished. If the stream
+breaks or the write is cancelled, the exception reaches you as it was and the writer cannot be used again.
 
 <!-- example: stream-write -->
 ```csharp
@@ -710,9 +711,10 @@ if (opened.IsSuccess(out Workbook? book) == true)
 
 `RecalculateAsync()` calculates the formulas affected by cells set since the last
 recalculation, everything that depends on them, and volatile functions (NOW, TODAY, RAND,
-INDIRECT, OFFSET). `RecalculationScope.All` calculates every formula. Circular references get 0,
-as in Excel without iterative calculation, and are listed in the report together with unknown
-functions (which give `#NAME?`) and formulas that cannot be parsed.
+INDIRECT, OFFSET). `RecalculationScope.All` calculates every formula. The cells of a circular
+reference get 0, as in Excel without iterative calculation, and what depends on them is calculated
+from that. They are listed in the report together with unknown functions (which give `#NAME?`) and
+formulas that cannot be parsed.
 
 <!-- example: formulas -->
 ```csharp
@@ -753,7 +755,9 @@ MIN and the like, and VSTACK and HSTACK, which stack the sheets), R1C1 reference
 (`INDIRECT("R[-1]C",FALSE)`) and the 1900 and 1904 date systems. Not supported: external workbooks. Text that a formula reads as a number or a date
 (`"1,5"*2`, `YEAR("3/2/2013")`) is read in `Workbook.Culture`, the machine's unless you set it;
 set it to the culture the workbook was made in to get the results its author saw. ISO dates
-(`2026-02-01`) are read in every culture, and TEXT, DOLLAR and FIXED are not affected by it.
+(`2026-02-01`) are read in every culture. A number that becomes text (`A1&" kr"`, CONCAT, FIXED,
+DOLLAR, ARRAYTOTEXT) is written in that culture too, so `1.5&""` is `1,5` in a Swedish workbook, as in
+Excel. The format codes of TEXT are always the English ones.
 
 A formula set with `Cell.FromFormula` is a dynamic array formula, as a formula typed in Excel 365
 is: an array result spills into the cells below and to the right, `A1#` is the range it spilled
@@ -1617,7 +1621,9 @@ columns in Excel's order, taking the notes, comments and links of the cells alon
 while data validation and conditional formats stay on their cells, as in Excel; `Filter` hides the
 rows a filter button would hide, by values
 (`FilterCriteria.Values`) or one or two comparisons (`FilterCriteria.Where`, with `*` and `?` in
-text); `ClearFilters` shows them again.
+text); `ClearFilters` shows them again. The first filter set here replaces the one an opened file has on
+the sheet. A sheet with a table takes no filter of its own (`Conflict`), since the table has one and Excel
+refuses a file with both.
 
 <!-- example: sort-filter -->
 ```csharp
@@ -1697,8 +1703,7 @@ await book.SaveAsync("budget.xlsx");
 ```
 
 A sheet with a pivot table, a slicer, form controls or embedded objects cannot be copied yet, nor
-one with pictures both from the file and added since, or with a table a query fills: `CopySheet`
-says so with `Invalid`.
+one with a table a query fills: `CopySheet` says so with `Invalid`.
 
 ## 30. CSV files
 

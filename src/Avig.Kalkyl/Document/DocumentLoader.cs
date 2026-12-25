@@ -135,6 +135,7 @@ internal static class DocumentLoader
         try
         {
             book.Pivots.Loaded = await PivotReader.LoadAsync(book, reader, cancellationToken);
+            book.TableList.RememberHeadings();
         }
         catch (XmlException)
         {
@@ -158,6 +159,7 @@ internal static class DocumentLoader
 
         // Loading is not a change; the formula engine starts from a clean slate.
         book.ChangedCells.Clear();
+        book.EverythingChanged = false;
 
         return Result.Success();
     }

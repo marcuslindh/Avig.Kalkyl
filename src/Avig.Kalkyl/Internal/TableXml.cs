@@ -150,6 +150,31 @@ internal static class TableXml
         return 0;
     }
 
+    /// <summary>The formulas in the columns' elements follow the names the headings have now.</summary>
+    private static void RenameInColumns(List<XElement> kept, Dictionary<XElement, string> oldNames, Formulas.TableDefinition definition)
+    {
+        Dictionary<string, string> names = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int index = 0; index < kept.Count; index++)
+        {
+            if (oldNames.TryGetValue(kept[index], out string? old) == true && string.Equals(old, definition.Columns[index], StringComparison.Ordinal) == false)
+            {
+                names.TryAdd(old.Trim(), definition.Columns[index]);
+            }
+        }
+
+        if (names.Count == 0)
+        {
+            return;
+        }
+
+        // The formulas of calculated columns and totals follow the names, as those in the cells do.
+        foreach (XElement formula in kept.Elements().Where(element => element.Name.LocalName is "calculatedColumnFormula" or "totalsRowFormula"))
+        {
+            formula.Value = Formulas.StructuredReferences.RenameColumns(formula.Value, definition, names, definition.Sheet, definition.FirstDataRow, definition.Range.First.Column);
+        }
+    }
+
     /// <summary>
     /// A table part of the opened file with the range and columns the table has now (ResizeTable,
     /// AddTableRow). The ref the part has, already moved by rows inserted and deleted, says which of
@@ -182,6 +207,7 @@ internal static class TableXml
         List<XElement> existing = [.. columns.Elements().Where(element => element.Name.LocalName == "tableColumn")];
         int nextId = existing.Select(ColumnId).DefaultIfEmpty(0).Max() + 1;
         List<XElement> kept = [];
+        Dictionary<XElement, string> oldNames = existing.ToDictionary(element => element, element => CellText.Decode((string?)element.Attribute("name") ?? string.Empty));
 
         for (int index = 0; index < definition.Columns.Count; index++)
         {
@@ -203,6 +229,7 @@ internal static class TableXml
             kept.Add(element);
         }
 
+        RenameInColumns(kept, oldNames, definition);
         columns.ReplaceNodes(kept);
         columns.SetAttributeValue("count", kept.Count.ToString(CultureInfo.InvariantCulture));
 

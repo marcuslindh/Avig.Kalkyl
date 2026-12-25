@@ -621,6 +621,11 @@ internal static class LookupFunctions
         return call.Raw((int)index);
     }
 
+    private static bool IsChoice(FunctionCall call, Value number)
+    {
+        return number.IsError == false && Math.Truncate(number.Number) >= 1 && Math.Truncate(number.Number) < call.Count;
+    }
+
     /// <summary>
     /// CHOOSE({1,2}, B2:B9, A2:A9): one choice per index, put together into one array, with a
     /// single row or column stretched to fit as in other array arithmetic. This is the usual way
@@ -641,17 +646,13 @@ internal static class LookupFunctions
         {
             Value number = Coerce.ToNumber(item, call.Conversion);
 
-            if (number.IsError == true)
+            // An index that is no choice is an error in its own place, not in all of them.
+            if (IsChoice(call, number) == false)
             {
-                return number;
+                continue;
             }
 
             int index = (int)Math.Truncate(number.Number);
-
-            if (index < 1 || index >= call.Count)
-            {
-                return Value.ValueError;
-            }
 
             if (chosen.ContainsKey(index) == false)
             {
@@ -679,7 +680,21 @@ internal static class LookupFunctions
                     continue;
                 }
 
-                int index = (int)Math.Truncate(Coerce.ToNumber(item, call.Conversion).Number);
+                Value number = Coerce.ToNumber(item, call.Conversion);
+
+                if (IsChoice(call, number) == false)
+                {
+                    result[row, column] = Value.ValueError;
+
+                    if (number.IsError == true)
+                    {
+                        result[row, column] = number;
+                    }
+
+                    continue;
+                }
+
+                int index = (int)Math.Truncate(number.Number);
 
                 if (TryStretched(chosen[index], row, column, out Value value) == true)
                 {
@@ -875,14 +890,17 @@ internal static class LookupFunctions
             return error;
         }
 
-        string? formula = reference.Sheet[reference.FirstRow, reference.FirstColumn].Formula;
-
-        if (formula is null)
+        return call.ForCells(reference, (row, column) =>
         {
-            return Value.NA;
-        }
+            string? formula = reference.Sheet[row, column].Formula;
 
-        return Value.FromText("=" + formula);
+            if (formula is null)
+            {
+                return Value.NA;
+            }
+
+            return Value.FromText("=" + formula);
+        });
     }
 
     private static bool TryModes(FunctionCall call, int index, out long matchMode, out long searchMode, out Value error)

@@ -52,10 +52,17 @@ public sealed class XlsxWriter : IAsyncDisposable
     private readonly StyleRegistry styles = new();
     private readonly SharedStringTable strings = new();
     private readonly CellPictureTable cellPictures = new();
+    private readonly Formulas.ArrayFormulaCheck arrayFormulas = Formulas.ArrayFormulaCheck.ForStream(CancellationToken.None);
+
+    /// <summary>Whether the file gets a metadata part: for pictures in cells or for dynamic array formulas.</summary>
+    private bool HasMetadata => cellPictures.Count > 0 || sheets.Exists(sheet => sheet.HasArrayFormulas == true) == true;
     private List<(string Path, string ContentType, string Relationship)> richParts = [];
     private readonly List<SheetWriter> sheets = [];
     private readonly DrawingPackage drawings;
     private bool completed;
+
+    /// <summary>Set while parts are finished and written; still set afterwards when that failed or was cancelled.</summary>
+    private bool finishing;
     private readonly SortedSet<string> authors = new(StringComparer.Ordinal);
 
     private IReadOnlyList<PropertyWrite> propertyWrites = [];
@@ -205,9 +212,25 @@ public sealed class XlsxWriter : IAsyncDisposable
             return Result<SheetWriter>.Conflict($"A sheet named '{name}' already exists. Excel compares sheet names without regard to case.");
         }
 
+        ThrowIfAbandoned();
+        cancellationToken.ThrowIfCancellationRequested();
+        finishing = true;
         await FinishCurrentAsync(cancellationToken);
+        SheetWriter sheet = await AddSheetCoreAsync(name, cancellationToken);
+        finishing = false;
 
-        return await AddSheetCoreAsync(name, cancellationToken);
+        return sheet;
+    }
+
+    /// <summary>Whether a write failed or was cancelled in the middle of a part, so that the file cannot be finished.</summary>
+    private bool Abandoned => finishing == true || deferred.Broken == true;
+
+    private void ThrowIfAbandoned()
+    {
+        if (Abandoned == true)
+        {
+            throw new InvalidOperationException("The workbook cannot be finished: writing it failed or was cancelled before.");
+        }
     }
 
     /// <summary>Finishes the last sheet and writes the workbook parts. The writer cannot be used afterwards.</summary>
@@ -220,6 +243,9 @@ public sealed class XlsxWriter : IAsyncDisposable
             return;
         }
 
+        ThrowIfAbandoned();
+        cancellationToken.ThrowIfCancellationRequested();
+        finishing = true;
         await FinishCurrentAsync(cancellationToken);
 
         if (sheets.Count == 0)
@@ -236,9 +262,13 @@ public sealed class XlsxWriter : IAsyncDisposable
         }
 
         // The pictures in cells first: the workbook's relationships name their parts.
+        if (HasMetadata == true)
+        {
+            await WritePartAsync("xl/metadata.xml", xml => DynamicArrayMetadata.WriteAsync(xml, sheets.Exists(sheet => sheet.HasArrayFormulas == true), cellPictures.Count), cancellationToken);
+        }
+
         if (cellPictures.Count > 0)
         {
-            await WritePartAsync("xl/metadata.xml", xml => DynamicArrayMetadata.WriteAsync(xml, false, cellPictures.Count), cancellationToken);
             richParts = await cellPictures.WriteAsync((path, write) => WritePartAsync(path, write, cancellationToken), (path, content) => drawings.WriteTextAsync(path, content, cancellationToken), picture => drawings.WriteImageAsync(picture, cancellationToken), "xl/");
         }
 
@@ -267,7 +297,6 @@ public sealed class XlsxWriter : IAsyncDisposable
 
         await WritePartAsync("[Content_Types].xml", WriteContentTypesAsync, cancellationToken);
         await WritePartAsync("_rels/.rels", WriteRootRelationshipsAsync, cancellationToken);
-        completed = true;
         await archive.DisposeAsync();
 
         if (password is not null)
@@ -277,17 +306,36 @@ public sealed class XlsxWriter : IAsyncDisposable
 
         await deferred.DisposeAsync();
 
+        completed = true;
+        finishing = false;
+
         if (leaveOpen == false)
         {
             await stream.DisposeAsync();
         }
     }
 
-    /// <summary>Completes the workbook if that has not been done.</summary>
+    /// <summary>
+    /// Completes the workbook if that has not been done. After a write that failed or was cancelled the file cannot be
+    /// completed: it is closed as it is, unfinished, and the exception of that write is the one the caller sees.
+    /// </summary>
     /// <returns>A task that completes when the file is written and closed.</returns>
     public async ValueTask DisposeAsync()
     {
-        await CompleteAsync(CancellationToken.None);
+        if (completed == true || Abandoned == false)
+        {
+            await CompleteAsync(CancellationToken.None);
+
+            return;
+        }
+
+        completed = true;
+        await deferred.DisposeAsync();
+
+        if (leaveOpen == false)
+        {
+            await stream.DisposeAsync();
+        }
     }
 
     /// <summary>Whether Excel accepts a sheet name. Shared with the document model.</summary>
@@ -329,7 +377,8 @@ public sealed class XlsxWriter : IAsyncDisposable
             table = strings;
         }
 
-        SheetWriter sheet = new(name, index, entryStream, styles, SheetExists, table, cellPictures);
+        SheetWriter sheet = new(name, index, entryStream, styles, SheetExists, table, cellPictures) { ArrayFormulas = arrayFormulas };
+
         sheets.Add(sheet);
 
         return sheet;
@@ -497,7 +546,7 @@ public sealed class XlsxWriter : IAsyncDisposable
             await WriteRelationshipAsync(xml, "rIdBags", FeaturePropertyBags.Relationship, FeaturePropertyBags.DefaultTarget);
         }
 
-        if (cellPictures.Count > 0)
+        if (HasMetadata == true)
         {
             await WriteRelationshipAsync(xml, "rIdMeta", DynamicArrayMetadata.Relationship, "metadata.xml");
 
@@ -542,7 +591,7 @@ public sealed class XlsxWriter : IAsyncDisposable
             await WriteOverrideTypeAsync(xml, "/xl/" + FeaturePropertyBags.DefaultTarget, FeaturePropertyBags.ContentType);
         }
 
-        if (cellPictures.Count > 0)
+        if (HasMetadata == true)
         {
             await WriteOverrideTypeAsync(xml, "/xl/metadata.xml", DynamicArrayMetadata.ContentType);
 

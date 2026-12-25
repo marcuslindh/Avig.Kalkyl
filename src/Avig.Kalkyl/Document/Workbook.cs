@@ -81,6 +81,7 @@ public sealed partial class Workbook
             {
                 iteration = value;
                 IterationChanged = true;
+                EverythingChanged = true;
             }
         }
     }
@@ -420,6 +421,7 @@ public sealed partial class Workbook
 
         Worksheet added = new(this, name, sheets.Count, null);
         sheets.Add(added);
+        EverythingChanged = true;
 
         return added;
     }
@@ -438,7 +440,7 @@ public sealed partial class Workbook
     /// <returns>
     /// The copy; Invalid or Conflict for a name as <see cref="AddSheet"/>, and Invalid when the sheet
     /// holds what cannot be copied yet: a pivot table, a slicer, form controls or embedded objects,
-    /// pictures both from the file and added since, or a table a query fills.
+    /// or a table a query fills.
     /// </returns>
     public Result<Worksheet> CopySheet(Worksheet source, string name)
     {
@@ -509,10 +511,14 @@ public sealed partial class Workbook
         // Build the file in memory first, so a failure half-way never leaves a broken file behind.
         using MemoryStream buffer = new();
         await SaveAsync(buffer, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
-            await File.WriteAllBytesAsync(path, buffer.ToArray(), cancellationToken);
+            // Not cancelled from here on: that would leave part of a file in the place of the one that was there.
+#pragma warning disable AVIG0015
+            await File.WriteAllBytesAsync(path, buffer.ToArray(), CancellationToken.None);
+#pragma warning restore AVIG0015
         }
         catch (DirectoryNotFoundException)
         {
@@ -861,6 +867,12 @@ public sealed partial class Workbook
     /// <summary>True once a sheet's settings (widths, panes, filter, visibility) have changed.</summary>
     internal bool SettingsChanged { get; private set; }
 
+    /// <summary>
+    /// Set when something other than a cell changed that formulas can read, such as what a name means: the next
+    /// recalculation then takes every formula.
+    /// </summary>
+    internal bool EverythingChanged { get; set; }
+
     internal void MarkChanged()
     {
         SettingsChanged = true;
@@ -906,6 +918,15 @@ public sealed partial class Workbook
     {
         return [.. StructureChanges.Where(pair => sheets.Contains(pair.Sheet) == true).Select(pair => pair.Change with { Sheet = pair.Sheet.Name })];
     }
+
+    /// <summary>How the source of a pivot cache read from a file begins when it is cells of the sheet: the name always in quotes.</summary>
+    private static string PivotSourceSheet(string name)
+    {
+        return "'" + name.Replace("'", "''", StringComparison.Ordinal) + "'!";
+    }
+
+    /// <summary>How many sheets have been copied, for the keys of the copies' charts.</summary>
+    internal int CopiedSheets { get; set; }
 
     /// <summary>The workbook relationships of the opened file's sheets that were removed.</summary>
     internal HashSet<string> RemovedSheetRelationships { get; } = new(StringComparer.Ordinal);
@@ -966,6 +987,18 @@ public sealed partial class Workbook
             }
         }
 
+        // A pivot cache made from the sheet's cells names it, and is asked for that name when the sheet is removed.
+        for (int index = 0; index < Pivots.Loaded.Caches.Count; index++)
+        {
+            string prefix = PivotSourceSheet(oldName);
+
+            if (Pivots.Loaded.Caches[index].Source.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                string cells = Pivots.Loaded.Caches[index].Source[prefix.Length..];
+                Pivots.Loaded.Caches[index] = Pivots.Loaded.Caches[index] with { Source = PivotSourceSheet(name) + cells };
+            }
+        }
+
         MarkChanged();
 
         return Result.Success();
@@ -997,7 +1030,7 @@ public sealed partial class Workbook
 
         bool pivots = Pivots.Created.Any(pivot => ReferenceEquals(pivot.Sheet, sheet) || ReferenceEquals(pivot.Source.Sheet, sheet))
             || Pivots.Loaded.Grids.Any(grid => ReferenceEquals(grid.Sheet, sheet))
-            || Pivots.Loaded.Caches.Any(cache => cache.Source.StartsWith(Formulas.FormulaLexer.QuoteSheet(sheet.Name) + "!", StringComparison.OrdinalIgnoreCase) == true || cache.Source.StartsWith(sheet.Name + "!", StringComparison.OrdinalIgnoreCase) == true);
+            || Pivots.Loaded.Caches.Any(cache => cache.Source.StartsWith(PivotSourceSheet(sheet.Name), StringComparison.OrdinalIgnoreCase) == true);
 
         if (pivots == true)
         {
@@ -1031,6 +1064,7 @@ public sealed partial class Workbook
         }
 
         changedCells.RemoveWhere(changed => ReferenceEquals(changed.Sheet, sheet));
+        EverythingChanged = true;
         MarkChanged();
 
         return Result.Success();
